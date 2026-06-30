@@ -177,6 +177,7 @@ func New(opts Options) (*QSecRuntime, error) {
 		Epoch:                opts.Epoch,
 		RandomSeed:           opts.RandomSeed,
 		UID:                  runtimeUID,
+		RandomizeLoadBase:    true,
 		ResolveRandomDevices: true,
 		Trace: func(source string, event string, fields map[string]any) {
 			if opts.Trace != nil {

@@ -11,7 +11,12 @@ package kernel
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sisi0318/gonidbg/internal/emu"
@@ -27,6 +32,8 @@ const BrkBase = 0x30000000
 const (
 	SYS_getcwd            = 17
 	SYS_mkdirat           = 34
+	SYS_unlinkat          = 35
+	SYS_renameat          = 38
 	SYS_ioctl             = 29
 	SYS_faccessat         = 48
 	SYS_openat            = 56
@@ -86,6 +93,7 @@ const (
 	EPERM  = 1
 	EBADF  = 9
 	ENOENT = 2
+	EEXIST = 17
 	EINVAL = 22
 	ERANGE = 34
 )
@@ -101,6 +109,9 @@ type Context struct {
 	// (seconds) instead of the host clock — for deterministic, reproducible runs
 	// (reverse-engineering: the same inputs must yield the same signature).
 	Epoch int64
+	// ErrnoAddr points at the guest TLS errno cell returned by __errno().
+	ErrnoAddr uint64
+	UID       int32
 
 	brkCur   uint64 // current program break (0 = uninitialized)
 	Exited   bool   // guest called exit/exit_group
@@ -119,14 +130,36 @@ type openFile struct {
 	writable bool // backed by Context.wfiles[path]
 	dir      bool
 	entries  []vfs.DirEntry
+	chardev  bool
 }
 
 func (c *Context) fdTable() map[int32]*openFile {
 	if c.files == nil {
-		c.files = map[int32]*openFile{}
-		c.nextFd = 100
+		c.files = map[int32]*openFile{
+			0: {path: "stdin", chardev: true},
+			1: {path: "stdout", chardev: true},
+			2: {path: "stderr", chardev: true},
+		}
+		c.nextFd = 3
 	}
 	return c.files
+}
+
+func (c *Context) allocFd() int32 {
+	t := c.fdTable()
+	for fd := int32(3); ; fd++ {
+		if _, used := t[fd]; !used {
+			c.nextFd = fd + 1
+			return fd
+		}
+	}
+}
+
+func (c *Context) uid() int64 {
+	if c.UID > 0 {
+		return int64(c.UID)
+	}
+	return 10000
 }
 
 // Handler implements one syscall. args are x0..x5. Return value goes to x0
@@ -138,10 +171,10 @@ type Handler func(c *Context, args [6]uint64) int64
 // bringing a new .so up.
 var table = map[uint64]Handler{
 	SYS_getpid:          func(c *Context, _ [6]uint64) int64 { return int64(c.Pid) },
-	SYS_getppid:         func(c *Context, _ [6]uint64) int64 { return 1 },
+	SYS_getppid:         func(c *Context, _ [6]uint64) int64 { return 72 },
 	SYS_gettid:          func(c *Context, _ [6]uint64) int64 { return int64(c.Pid) },
-	SYS_getuid:          func(c *Context, _ [6]uint64) int64 { return 10000 },
-	SYS_geteuid:         func(c *Context, _ [6]uint64) int64 { return 10000 },
+	SYS_getuid:          func(c *Context, _ [6]uint64) int64 { return c.uid() },
+	SYS_geteuid:         func(c *Context, _ [6]uint64) int64 { return c.uid() },
 	SYS_sched_yield:     func(c *Context, _ [6]uint64) int64 { return 0 },
 	SYS_set_tid_address: func(c *Context, _ [6]uint64) int64 { return int64(c.Pid) },
 	SYS_set_robust_list: func(c *Context, _ [6]uint64) int64 { return 0 },
@@ -168,6 +201,8 @@ var table = map[uint64]Handler{
 	SYS_fstat:             sysFstat,
 	SYS_faccessat:         sysFaccessat,
 	SYS_mkdirat:           sysMkdirat,
+	SYS_unlinkat:          sysUnlinkat,
+	SYS_renameat:          sysRenameat,
 	SYS_lseek:             sysLseek,
 	SYS_getcwd:            sysGetcwd,
 	SYS_getdents64:        sysGetdents64,
@@ -195,12 +230,73 @@ var Names = map[uint64]string{
 	SYS_clock_gettime: "clock_gettime", SYS_uname: "uname", SYS_getpid: "getpid",
 	SYS_getppid: "getppid", SYS_getuid: "getuid", SYS_geteuid: "geteuid",
 	SYS_gettid: "gettid", SYS_sysinfo: "sysinfo", SYS_brk: "brk",
+	SYS_unlinkat: "unlinkat", SYS_renameat: "renameat",
 	SYS_munmap: "munmap", SYS_mremap: "mremap", SYS_mmap: "mmap",
 	SYS_mprotect: "mprotect", SYS_madvise: "madvise", SYS_prctl: "prctl",
 	SYS_prlimit64: "prlimit64", SYS_getrandom: "getrandom", SYS_statx: "statx",
 	SYS_socket: "socket", SYS_connect: "connect", SYS_rt_sigaction: "rt_sigaction",
 	SYS_rt_sigprocmask: "rt_sigprocmask", SYS_sched_yield: "sched_yield",
 	SYS_sched_getaffinity: "sched_getaffinity",
+}
+
+var (
+	syscallTraceOnce sync.Once
+	syscallTraceFile *os.File
+	syscallTraceSeq  uint64
+)
+
+func syscallTrace() *os.File {
+	syscallTraceOnce.Do(func() {
+		path := os.Getenv("GONIDBG_SYSCALL_TRACE")
+		if path == "" {
+			return
+		}
+		f, err := os.Create(path)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[syscall-trace] open %s: %v\n", path, err)
+			return
+		}
+		syscallTraceFile = f
+	})
+	return syscallTraceFile
+}
+
+func (c *Context) errnoValue() uint32 {
+	if c.ErrnoAddr == 0 {
+		return 0
+	}
+	b, err := c.B.MemRead(c.ErrnoAddr, 4)
+	if err != nil || len(b) < 4 {
+		return 0
+	}
+	return binary.LittleEndian.Uint32(b)
+}
+
+func (c *Context) syscallDetail(num uint64, args [6]uint64) string {
+	switch num {
+	case SYS_mkdirat, SYS_faccessat, SYS_openat, SYS_readlinkat, SYS_newfstatat, SYS_statx:
+		return fmt.Sprintf(" path=%q", c.readCStr(args[1]))
+	default:
+		return ""
+	}
+}
+
+func (c *Context) traceSyscall(num uint64, args [6]uint64, ret int64) {
+	f := syscallTrace()
+	if f == nil {
+		return
+	}
+	syscallTraceSeq++
+	name := Names[num]
+	if name == "" {
+		name = fmt.Sprintf("sys_%d", num)
+	}
+	pc, _ := c.B.RegRead(emu.RegPC)
+	lr, _ := c.B.RegRead(emu.RegLR)
+	fmt.Fprintf(f,
+		"%06d nr=%d name=%s args=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x] ret=%d errno=%d pc=0x%x lr=0x%x%s\n",
+		syscallTraceSeq, num, name, args[0], args[1], args[2], args[3], args[4], args[5],
+		ret, c.errnoValue(), pc, lr, c.syscallDetail(num, args))
 }
 
 // Dispatch reads the syscall number + args from the backend, runs the handler,
@@ -221,7 +317,44 @@ func (c *Context) Dispatch() {
 	} else {
 		ret = h(c, args)
 	}
+	c.setErrnoFromRet(ret)
 	c.B.RegWrite(emu.RegX0, uint64(ret))
+	c.traceSyscall(num, args, ret)
+}
+
+func (c *Context) setErrnoFromRet(ret int64) {
+	if ret < 0 {
+		c.setErrno(int(-ret))
+	} else {
+		c.setErrno(0)
+	}
+}
+
+func (c *Context) setErrno(errno int) {
+	if c.ErrnoAddr == 0 {
+		return
+	}
+	var b [4]byte
+	binary.LittleEndian.PutUint32(b[:], uint32(errno))
+	_ = c.B.MemWrite(c.ErrnoAddr, b[:])
+}
+
+func errnoFromError(err error, fallback int) int {
+	if err == nil {
+		return 0
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		var errno syscall.Errno
+		if errors.As(pathErr.Err, &errno) && errno != 0 {
+			return int(errno)
+		}
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) && errno != 0 {
+		return int(errno)
+	}
+	return fallback
 }
 
 const mapFixed = 0x10
@@ -359,18 +492,35 @@ func sysOpenat(c *Context, a [6]uint64) int64 {
 	path := c.readCStr(a[1])
 	flags := a[2]
 	t := c.fdTable()
-	fd := c.nextFd
+	fd := c.allocFd()
 
 	if flags&(oWRONLY|oRDWR|oCREAT) != 0 { // writable
+		data, err := c.VFS.Read(path)
+		if err != nil {
+			errno := errnoFromError(err, ENOENT)
+			if c.Verbose {
+				fmt.Printf("[openat:w] %q -> errno=%d\n", path, errno)
+			}
+			return -int64(errno)
+		}
+		if flags&oCREAT != 0 && flags&oTRUNC == 0 && !strings.HasPrefix(path, "/data/") {
+			if c.Verbose {
+				fmt.Printf("[openat:w] %q -> EEXIST\n", path)
+			}
+			return -EEXIST
+		}
 		w := c.wstore()
 		if _, ok := w[path]; !ok || flags&oTRUNC != 0 {
-			w[path] = nil
+			if flags&oTRUNC != 0 {
+				w[path] = nil
+			} else {
+				w[path] = append([]byte(nil), data...)
+			}
 		}
 		of := &openFile{path: path, writable: true}
 		if flags&oAPPEND != 0 {
 			of.pos = int64(len(w[path]))
 		}
-		c.nextFd++
 		t[fd] = of
 		if c.Verbose {
 			fmt.Printf("[openat:w] %q -> fd=%d\n", path, fd)
@@ -385,7 +535,6 @@ func sysOpenat(c *Context, a [6]uint64) int64 {
 			}
 			return -ENOENT
 		}
-		c.nextFd++
 		t[fd] = &openFile{path: path, dir: true, entries: entries}
 		if c.Verbose {
 			fmt.Printf("[openat] %q -> fd=%d (dir entries=%d)\n", path, fd, len(entries))
@@ -398,13 +547,13 @@ func sysOpenat(c *Context, a [6]uint64) int64 {
 		if w, ok := c.wstore()[path]; ok { // previously written file
 			data = w
 		} else {
+			errno := errnoFromError(err, ENOENT)
 			if c.Verbose {
-				fmt.Printf("[openat] %q -> ENOENT\n", path)
+				fmt.Printf("[openat] %q -> errno=%d\n", path, errno)
 			}
-			return -ENOENT
+			return -int64(errno)
 		}
 	}
-	c.nextFd++
 	t[fd] = &openFile{path: path, data: data}
 	if c.Verbose {
 		fmt.Printf("[openat] %q -> fd=%d (%d bytes)\n", path, fd, len(data))
@@ -423,6 +572,9 @@ func sysRead(c *Context, a [6]uint64) int64 {
 	f := c.fdTable()[int32(a[0])]
 	if f == nil {
 		return -EBADF
+	}
+	if f.chardev {
+		return 0
 	}
 	data := c.fileData(f)
 	n := int64(a[2])
@@ -444,6 +596,12 @@ func sysClose(c *Context, a [6]uint64) int64 {
 
 func sysMkdirat(c *Context, a [6]uint64) int64 {
 	path := c.readCStr(a[1])
+	if c.VFS != nil && c.VFS.IsDir(path) {
+		if c.Verbose {
+			fmt.Printf("[mkdirat] %q -> EEXIST\n", path)
+		}
+		return -EEXIST
+	}
 	if c.dirs == nil {
 		c.dirs = map[string]bool{}
 	}
@@ -452,6 +610,14 @@ func sysMkdirat(c *Context, a [6]uint64) int64 {
 		fmt.Printf("[mkdirat] %q -> 0\n", path)
 	}
 	return 0
+}
+
+func sysRenameat(c *Context, _ [6]uint64) int64 {
+	return -ENOENT
+}
+
+func sysUnlinkat(c *Context, _ [6]uint64) int64 {
+	return -ENOENT
 }
 
 func sysLseek(c *Context, a [6]uint64) int64 {
@@ -505,6 +671,10 @@ func sysFstat(c *Context, a [6]uint64) int64 {
 		writeStat(c, a[1], 4096, true)
 		return 0
 	}
+	if f.chardev {
+		writeStat(c, a[1], 0, false)
+		return 0
+	}
 	writeStat(c, a[1], int64(len(c.fileData(f))), false)
 	return 0
 }
@@ -523,6 +693,12 @@ func sysNewfstatat(c *Context, a [6]uint64) int64 {
 		size = int64(len(data))
 	} else if w, ok := c.wstore()[path]; ok {
 		size = int64(len(w))
+	} else if err != nil {
+		errno := errnoFromError(err, ENOENT)
+		if c.Verbose {
+			fmt.Printf("[newfstatat] %q -> errno=%d\n", path, errno)
+		}
+		return -int64(errno)
 	}
 	if size < 0 {
 		if c.Verbose {
@@ -725,7 +901,7 @@ func sysGetdents64(c *Context, a [6]uint64) int64 {
 	}
 	remaining := data[f.pos:]
 	n := len(remaining)
-	if n > limit {
+	if n >= limit {
 		n = lastCompleteDirentLength(remaining, limit)
 	}
 	if n <= 0 {
@@ -747,13 +923,13 @@ func encodeDirents64(entries []vfs.DirEntry) []byte {
 	all = append(all, vfs.DirEntry{Name: ".", Dir: true}, vfs.DirEntry{Name: "..", Dir: true})
 	all = append(all, entries...)
 	var out []byte
-	for i, entry := range all {
+	for _, entry := range all {
 		name := []byte(entry.Name)
-		reclen := uint16((19 + len(name) + 7) &^ 7)
+		reclen := uint16((24 + len(name) + 7) &^ 7)
 		start := len(out)
 		out = append(out, make([]byte, reclen)...)
-		binary.LittleEndian.PutUint64(out[start:], uint64(i+1))
-		binary.LittleEndian.PutUint64(out[start+8:], int64ToUint64(int64(start)+int64(reclen)))
+		binary.LittleEndian.PutUint64(out[start:], 0)
+		binary.LittleEndian.PutUint64(out[start+8:], 0)
 		binary.LittleEndian.PutUint16(out[start+16:], reclen)
 		if entry.Dir {
 			out[start+18] = 4 // DT_DIR
@@ -776,8 +952,6 @@ func lastCompleteDirentLength(data []byte, limit int) int {
 	}
 	return used
 }
-
-func int64ToUint64(v int64) uint64 { return uint64(v) }
 
 // sysGetcwd writes the current working directory (root) including the NUL.
 func sysGetcwd(c *Context, a [6]uint64) int64 {
@@ -844,6 +1018,12 @@ func sysStatx(c *Context, a [6]uint64) int64 {
 			size = int64(len(data))
 		} else if w, ok := c.wstore()[path]; ok {
 			size = int64(len(w))
+		} else if err != nil {
+			errno := errnoFromError(err, ENOENT)
+			if c.Verbose {
+				fmt.Printf("[statx] %q -> errno=%d\n", path, errno)
+			}
+			return -int64(errno)
 		}
 	}
 	if size < 0 {

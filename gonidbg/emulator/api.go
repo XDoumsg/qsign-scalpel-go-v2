@@ -3,9 +3,10 @@ package emulator
 import (
 	"encoding/binary"
 	"fmt"
-	"os"
 	"io"
+	"os"
 	"sync"
+	"syscall"
 
 	"github.com/sisi0318/gonidbg/internal/emu"
 	"github.com/sisi0318/gonidbg/internal/memory"
@@ -116,8 +117,14 @@ func (e *Emulator) MemoryRegions() []memory.Region {
 
 // FileError returns an os.PathError-shaped error with the provided errno.
 func FileError(errno int, path string) error {
-	return &os.PathError{Op: "open", Path: path, Err: fmt.Errorf("errno %d", errno)}
+	return &os.PathError{Op: "open", Path: path, Err: guestErrno(errno)}
 }
+
+type guestErrno syscall.Errno
+
+func (e guestErrno) Error() string { return fmt.Sprintf("errno %d", int(e)) }
+
+func (e guestErrno) Unwrap() error { return syscall.Errno(e) }
 
 // ---- function replacement (native hook) -----------------------------------
 

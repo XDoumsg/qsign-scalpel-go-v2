@@ -6,6 +6,7 @@
 package vfs
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path"
@@ -170,4 +171,17 @@ func (v *VFS) registerSynthetic() {
 // SetMaps lets the loader publish the real /proc/self/maps after mapping.
 func (v *VFS) SetMaps(content string) {
 	v.synth["/proc/self/maps"] = func() ([]byte, error) { return []byte(content), nil }
+}
+
+// SetAuxv publishes the guest auxiliary vector as /proc/self/auxv.
+func (v *VFS) SetAuxv(entries [][2]uint64) {
+	data := make([]byte, 0, (len(entries)+1)*16)
+	for _, entry := range entries {
+		var pair [16]byte
+		binary.LittleEndian.PutUint64(pair[0:8], entry[0])
+		binary.LittleEndian.PutUint64(pair[8:16], entry[1])
+		data = append(data, pair[:]...)
+	}
+	data = append(data, make([]byte, 16)...)
+	v.synth["/proc/self/auxv"] = func() ([]byte, error) { return append([]byte(nil), data...), nil }
 }

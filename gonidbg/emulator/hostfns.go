@@ -2,8 +2,32 @@ package emulator
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/sisi0318/gonidbg/internal/emu"
+)
+
+const (
+	atNull        = 0
+	atPHDR        = 3
+	atPHENT       = 4
+	atPHNUM       = 5
+	atPAGESZ      = 6
+	atBASE        = 7
+	atFLAGS       = 8
+	atENTRY       = 9
+	atUID         = 11
+	atEUID        = 12
+	atGID         = 13
+	atEGID        = 14
+	atPLATFORM    = 15
+	atHWCAP       = 16
+	atCLKTCK      = 17
+	atSECURE      = 23
+	atRANDOM      = 25
+	atHWCAP2      = 26
+	atEXECFN      = 31
+	atSYSINFOEHDR = 33
 )
 
 // registerHostFns registers libc functions we implement in Go because bionic's
@@ -14,8 +38,49 @@ func registerHostFns(e *Emulator) {
 	// AT_RANDOM target: 16 bytes used by stack-guard / canary setup.
 	e.atRandom = e.Alloc(16, emu.ProtRead|emu.ProtWrite)
 	_ = e.be.MemWrite(e.atRandom, []byte("gonidbg-randseed"))
+	platform := e.WriteCStringAlloc("aarch64")
+	execfn := e.WriteCStringAlloc("/system/bin/app_process64")
+	uid := uint64(10000)
+	if e.cfg.UID > 0 {
+		uid = uint64(uint32(e.cfg.UID))
+	}
+	const (
+		kqLR         = 0x55f3da8040
+		kqVDSO       = 0x7ac782d000
+		kqMMapBase   = 0x7ac782e000
+		kqHWCAP      = 1155071
+		kqPHENT      = 56
+		kqPHNUM      = 10
+		kqClockTick  = 100
+	)
+	auxvEntries := [][2]uint64{
+		{atSYSINFOEHDR, kqVDSO},
+		{atHWCAP, kqHWCAP},
+		{atPAGESZ, 0x1000},
+		{atCLKTCK, kqClockTick},
+		{atPHDR, kqLR + 0x2000},
+		{atPHENT, kqPHENT},
+		{atPHNUM, kqPHNUM},
+		{atBASE, kqMMapBase},
+		{atFLAGS, 0},
+		{atENTRY, kqLR + 0x4000},
+		{atUID, uid},
+		{atEUID, uid},
+		{atGID, uid},
+		{atEGID, uid},
+		{atSECURE, 0},
+		{atRANDOM, e.atRandom},
+		{atEXECFN, execfn},
+		{atPLATFORM, platform},
+	}
+	e.auxv = make(map[uint64]uint64, len(auxvEntries))
+	for _, entry := range auxvEntries {
+		e.auxv[entry[0]] = entry[1]
+	}
+	e.fs.SetAuxv(auxvEntries)
 
 	e.hostByName["getauxval"] = hostGetauxval
+	e.hostByName["__errno"] = hostErrno
 
 	// pthread_create can't run a real thread (we can't nest uc_emu_start), so we
 	// no-op it as success. Threads the .so spawns (watchdogs / bg init) are
@@ -75,23 +140,22 @@ func hostPthreadCreate(e *Emulator, b emu.Backend) {
 
 func hostRet0(e *Emulator, b emu.Backend) { _ = b.RegWrite(emu.RegX0, 0) }
 
+func hostErrno(e *Emulator, b emu.Backend) {
+	_ = b.RegWrite(emu.RegX0, e.errno)
+}
+
 // hostGetauxval implements getauxval(type) without bionic's __libc_auxv.
 func hostGetauxval(e *Emulator, b emu.Backend) {
 	t, _ := b.RegRead(emu.RegX0)
-	var v uint64
-	switch t {
-	case 6: // AT_PAGESZ
-		v = 0x1000
-	case 16: // AT_HWCAP  (0 = advertise no optional CPU features)
-		v = 0
-	case 26: // AT_HWCAP2
-		v = 0
-	case 23: // AT_SECURE
-		v = 0
-	case 25: // AT_RANDOM -> pointer to 16 random bytes
-		v = e.atRandom
-	default:
-		v = 0
+	v := uint64(0)
+	if e.auxv != nil {
+		v = e.auxv[t]
+	}
+	if path := os.Getenv("GONIDBG_AUXV_TRACE"); path != "" {
+		if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+			_, _ = fmt.Fprintf(f, "getauxval type=%d value=0x%x\n", t, v)
+			_ = f.Close()
+		}
 	}
 	_ = b.RegWrite(emu.RegX0, v)
 }

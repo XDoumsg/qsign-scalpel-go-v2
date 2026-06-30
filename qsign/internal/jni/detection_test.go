@@ -119,3 +119,23 @@ func TestDetectMemcpyNormalizesKnownEmulatorLoaderBits(t *testing.T) {
 		t.Fatalf("bitVal = %q maskVal = %q", detection.BitVal, detection.MaskVal)
 	}
 }
+
+func TestDetectMemcpyKeepsQSign9155LowLoaderBitUnnormalized(t *testing.T) {
+	data := make([]byte, 64)
+	data[0] = 0x99
+	copy(data[14:28], []byte{0x01, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbe, 0x00, 0x05, 0x02, 0x00, 0x00, 0x00})
+	for i := 14; i < 28; i++ {
+		data[i] ^= 0x09
+	}
+	data[61] = 0x0a
+	data[62] = 0x21
+	data[63] = 0x3c
+
+	detection := DetectMemcpy(data)
+	if detection == nil {
+		t.Fatal("expected memcpy detection")
+	}
+	if detection.MaskVal != "011d0000000000fe000502000000" {
+		t.Fatalf("maskVal = %q", detection.MaskVal)
+	}
+}

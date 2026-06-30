@@ -37,6 +37,9 @@ import org.slf4j.LoggerFactory;
 import unicorn.Arm64Const;
 import unicorn.Unicorn;
 
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
@@ -48,6 +51,8 @@ import java.util.concurrent.TimeUnit;
 public class ARM64SyscallHandler extends AndroidSyscallHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ARM64SyscallHandler.class);
+    private static final PrintWriter syscallTrace = createSyscallTrace();
+    private static long syscallTraceSeq;
     private static final int RLIMIT_STACK = 3; /* max stack size */
     private static final int CLONE_VM = 0x00000100;
     private static final int CLONE_FS = 0x00000200;
@@ -92,6 +97,117 @@ public class ARM64SyscallHandler extends AndroidSyscallHandler {
         this.svcMemory = svcMemory;
     }
 
+    private static PrintWriter createSyscallTrace() {
+        String path = System.getenv("KQ_SYSCALL_TRACE");
+        if (path == null || path.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return new PrintWriter(new FileOutputStream(path, false), true);
+        } catch (IOException e) {
+            throw new IllegalStateException("open KQ_SYSCALL_TRACE=" + path, e);
+        }
+    }
+
+    private static boolean isSyscallTraceEnabled() {
+        return syscallTrace != null;
+    }
+
+    private static long[] syscallArgs(Backend backend) {
+        return new long[]{
+                backend.reg_read(Arm64Const.UC_ARM64_REG_X0).longValue(),
+                backend.reg_read(Arm64Const.UC_ARM64_REG_X1).longValue(),
+                backend.reg_read(Arm64Const.UC_ARM64_REG_X2).longValue(),
+                backend.reg_read(Arm64Const.UC_ARM64_REG_X3).longValue(),
+                backend.reg_read(Arm64Const.UC_ARM64_REG_X4).longValue(),
+                backend.reg_read(Arm64Const.UC_ARM64_REG_X5).longValue()
+        };
+    }
+
+    private static String syscallName(int nr) {
+        switch (nr) {
+            case 17: return "getcwd";
+            case 29: return "ioctl";
+            case 34: return "mkdirat";
+            case 48: return "faccessat";
+            case 56: return "openat";
+            case 57: return "close";
+            case 61: return "getdents64";
+            case 62: return "lseek";
+            case 63: return "read";
+            case 64: return "write";
+            case 66: return "writev";
+            case 78: return "readlinkat";
+            case 79: return "newfstatat";
+            case 80: return "fstat";
+            case 93: return "exit";
+            case 94: return "exit_group";
+            case 96: return "set_tid_address";
+            case 98: return "futex";
+            case 113: return "clock_gettime";
+            case 123: return "sched_getaffinity";
+            case 124: return "sched_yield";
+            case 134: return "rt_sigaction";
+            case 135: return "rt_sigprocmask";
+            case 160: return "uname";
+            case 167: return "prctl";
+            case 169: return "gettimeofday";
+            case 172: return "getpid";
+            case 173: return "getppid";
+            case 174: return "getuid";
+            case 175: return "geteuid";
+            case 178: return "gettid";
+            case 179: return "sysinfo";
+            case 214: return "brk";
+            case 215: return "munmap";
+            case 216: return "mremap";
+            case 222: return "mmap";
+            case 226: return "mprotect";
+            case 233: return "madvise";
+            case 261: return "prlimit64";
+            case 278: return "getrandom";
+            case 291: return "statx";
+            default: return "sys_" + nr;
+        }
+    }
+
+    private static String syscallDetail(Emulator<?> emulator, int nr, long[] args) {
+        switch (nr) {
+            case 34:
+            case 48:
+            case 56:
+            case 78:
+            case 79:
+            case 291:
+                try {
+                    Pointer p = emulator.getContext().getPointerArg(1);
+                    if (p != null) {
+                        return " path=\"" + p.getString(0) + "\"";
+                    }
+                } catch (Throwable ignored) {
+                }
+                break;
+            default:
+                break;
+        }
+        return "";
+    }
+
+    private static synchronized void traceSyscall(Emulator<?> emulator, Backend backend, int nr, long[] args) {
+        if (syscallTrace == null || args == null) {
+            return;
+        }
+        long seq = ++syscallTraceSeq;
+        long ret = backend.reg_read(Arm64Const.UC_ARM64_REG_X0).longValue();
+        int errno = emulator.getMemory().getLastErrno();
+        UnidbgPointer pc = UnidbgPointer.register(emulator, Arm64Const.UC_ARM64_REG_PC);
+        UnidbgPointer lr = UnidbgPointer.register(emulator, Arm64Const.UC_ARM64_REG_LR);
+        syscallTrace.printf(
+                "%06d nr=%d name=%s args=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x] ret=%d errno=%d pc=%s lr=%s%s%n",
+                seq, nr, syscallName(nr), args[0], args[1], args[2], args[3], args[4], args[5],
+                ret, errno, pc, lr, syscallDetail(emulator, nr, args));
+    }
+
     @SuppressWarnings("unchecked")
     @Override
     public void hook(Backend backend, int intno, int swi, Object user) {
@@ -112,6 +228,8 @@ public class ARM64SyscallHandler extends AndroidSyscallHandler {
         }
 
         int NR = backend.reg_read(Arm64Const.UC_ARM64_REG_X8).intValue();
+        long[] traceArgs = null;
+        boolean traceActive = false;
         String syscall = null;
         Throwable exception = null;
         try {
@@ -153,6 +271,11 @@ public class ARM64SyscallHandler extends AndroidSyscallHandler {
 
             if (log.isTraceEnabled()) {
                 ARM.showRegs64(emulator, null);
+            }
+
+            if (isSyscallTraceEnabled()) {
+                traceArgs = syscallArgs(backend);
+                traceActive = true;
             }
 
             if (handleSyscall(emulator, NR)) {
@@ -466,6 +589,10 @@ public class ARM64SyscallHandler extends AndroidSyscallHandler {
         } catch (Throwable e) {
             backend.emu_stop();
             exception = e;
+        } finally {
+            if (traceActive) {
+                traceSyscall(emulator, backend, NR, traceArgs);
+            }
         }
 
         if (exception == null && handleUnknownSyscall(emulator, NR)) {

@@ -17,6 +17,7 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
+	"math/rand"
 	"path/filepath"
 
 	"github.com/sisi0318/gonidbg/dvm"
@@ -72,6 +73,9 @@ type Config struct {
 	// fixed Unix time (seconds) instead of the host clock — for deterministic,
 	// reproducible runs (e.g. reverse-engineering a time-dependent signature).
 	Epoch int64
+	// RandomizeLoadBase mirrors KQUnidbg's AndroidElfLoader load_base offset.
+	RandomizeLoadBase bool
+	LoadBaseSeed      int64
 }
 
 const defaultPid = 28859
@@ -110,6 +114,7 @@ type Emulator struct {
 	vm     *dvm.VM
 	fs     *vfs.VFS
 	kctx   *kernel.Context
+	errno  uint64
 
 	modules  []*Module
 	main     *Module           // the Config.SOPath module, if any
@@ -138,6 +143,7 @@ type Emulator struct {
 	hostImpl   map[uint64]hostFn // svc addr -> host impl
 	replaced   map[uint64]hostFn // user Replace()d functions (svc addr -> Go impl)
 	atRandom   uint64            // guest ptr to 16 "random" bytes (AT_RANDOM)
+	auxv       map[uint64]uint64 // Linux auxiliary vector values
 
 	// cooperative scheduler state (see scheduler.go)
 	fibers      []*fiber // pthread_create'd threads
@@ -147,6 +153,7 @@ type Emulator struct {
 	threadOps   int    // syscalls serviced in the current slice
 	yieldReason int    // why the current slice stopped (yield*)
 	yieldAddr   uint64 // futex uaddr the fiber parked on
+	loadRand    *rand.Rand
 }
 
 // hostFn is a native function implemented on the Go side (args in X0.., ret X0).
@@ -242,6 +249,13 @@ func New(cfg Config) (*Emulator, error) {
 		fields:      map[dvm.Ref]*fieldRef{},
 		arrayPins:   map[uint64]dvm.Ref{},
 	}
+	if cfg.RandomizeLoadBase {
+		seed := cfg.LoadBaseSeed
+		if seed == 0 {
+			seed = 0x514b554e49444247
+		}
+		e.loadRand = rand.New(rand.NewSource(seed))
+	}
 	if cfg.FileResolver != nil {
 		e.fs.SetFallback(cfg.FileResolver)
 	}
@@ -275,7 +289,8 @@ func New(cfg Config) (*Emulator, error) {
 		}
 	}
 	registerHostFns(e) // libc functions we implement in Go (need no libc init)
-	e.kctx = &kernel.Context{B: be, Mem: e.mem, VFS: e.fs, Pid: pid, Verbose: cfg.Verbose, Epoch: cfg.Epoch}
+	e.errno = e.Alloc(4, emu.ProtRead|emu.ProtWrite)
+	e.kctx = &kernel.Context{B: be, Mem: e.mem, VFS: e.fs, Pid: pid, Verbose: cfg.Verbose, Epoch: cfg.Epoch, ErrnoAddr: e.errno, UID: cfg.UID}
 
 	// Reserve fixed regions.
 	if err := be.MemMap(stubBase, stubSize, emu.ProtAll); err != nil {
@@ -375,6 +390,9 @@ func (e *Emulator) LoadModule(path, name string) (*Module, error) {
 	}
 	base := e.nextBase
 	span := (img.LoadSpan + 0xfff) &^ 0xfff
+	if e.loadRand != nil {
+		base = pageUp(base + 0x00ffffff + uint64(e.loadRand.Intn(0x00ffffff)))
+	}
 	e.nextBase = base + span + 0x100000 // gap between modules
 
 	if err := img.Apply(e.be, base, e.resolveSymbol); err != nil {

@@ -22,11 +22,13 @@ class TraceOnceTest {
                 text.toLong()
             }
         }
+        val version = System.getenv("KQ_VERSION") ?: "9.1.16"
+        val qua = System.getenv("KQ_QUA") ?: "V1_AND_SQ_${version}_8032_YYB_D"
         val session = fetchSessionBlocking(
             10086,
             "fa88ca2833f243c5",
             "123456789123456789123456789123456789",
-            "9.1.16"
+            version
         )
         val module = session.vm.dalvikModule.module
         val begin = parseLongEnv("KQ_TRACE_BEGIN")
@@ -39,7 +41,7 @@ class TraceOnceTest {
             session.vm.global["call"] = "sign"
             val sign = QQSecuritySign.getSign(
                 session.vm,
-                "V1_AND_SQ_9.1.16_8032_YYB_D",
+                qua,
                 "wtlogin.login",
                 "0A0B0C0D0E0F".hexToByteArray(),
                 10001,

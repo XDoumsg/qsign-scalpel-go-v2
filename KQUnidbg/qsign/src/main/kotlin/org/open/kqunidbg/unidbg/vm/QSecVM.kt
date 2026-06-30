@@ -28,6 +28,7 @@ import org.open.kqunidbg.unidbg.transform.DetectionResult
 import unicorn.Arm64Const
 import unicorn.UnicornConst
 import java.io.File
+import java.io.FileWriter
 import java.io.IOException
 import javax.security.auth.Destroyable
 import kotlin.experimental.and
@@ -167,6 +168,14 @@ class QSecVM(
                                             val bytes = interval.copyOfRange(checkValIndex, checkValIndex + length)
                                             val mask = bytes.copyOf()
 //                                            mask[7] = mask[7].inv()
+                                            System.getenv("KQ_MEMCPY_TRACE")?.takeIf { it.isNotBlank() }?.let { tracePath ->
+                                                FileWriter(tracePath, true).use { writer ->
+                                                    val lr = emulator.backend.reg_read(Arm64Const.UC_ARM64_REG_LR).toLong()
+                                                    writer.appendLine(
+                                                        """{"event":"memcpy","dest":"${dest}","src":"${src}","size":$copySize,"lr":"0x${lr.toString(16)}","checkValIndex":$checkValIndex,"data":"${data.toHexString()}","interval":"${interval.toHexString()}","bytes":"${bytes.toHexString()}","mask":"${mask.toHexString()}"}"""
+                                                    )
+                                                }
+                                            }
                                             global["Detection"] = DetectionResult(
                                                 data.toHexString(),
                                                 interval.toHexString(),
