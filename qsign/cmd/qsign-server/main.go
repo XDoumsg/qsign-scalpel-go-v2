@@ -1,0 +1,73 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"qsign/internal/api"
+	"qsign/internal/config"
+	"qsign/internal/env"
+	"qsign/internal/profile"
+	"qsign/internal/session"
+)
+
+func main() {
+	defaultConfig := filepath.Join("..", "KQUnidbg", "qsign", "config.json")
+	configPath := flag.String("config", defaultConfig, "path to qsign config.json")
+	repoRoot := flag.String("repo-root", "..", "repository root used to resolve qsign library paths")
+	addr := flag.String("addr", "", "listen address, default config server host:port")
+	engine := flag.String("engine", "unicorn", "emulation engine")
+	flag.Parse()
+
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+	controls := profile.RuntimeControlsFromEnv(os.Getenv)
+	manager, err := session.NewManager(session.ManagerOptions{
+		RepoRoot:   *repoRoot,
+		Config:     cfg,
+		Engine:     *engine,
+		Verbose:    controls.Verbose,
+		Epoch:      controls.Epoch,
+		RandomSeed: controls.RandomSeed,
+		UID:        profile.RuntimeUID(controls.Epoch, controls.UID),
+	})
+	if err != nil {
+		log.Fatalf("create manager: %v", err)
+	}
+	defer manager.Close()
+
+	server := api.New(func(ctx context.Context, envData env.Data, version string) (api.Session, error) {
+		return manager.Fetch(ctx, envData, version)
+	})
+	server.APIKey = cfg.Key
+
+	listenAddr := strings.TrimSpace(*addr)
+	if listenAddr == "" {
+		listenAddr = configAddr(cfg)
+	}
+	log.Printf("qsign server listening on %s", listenAddr)
+	if err := http.ListenAndServe(listenAddr, server.Handler()); err != nil {
+		log.Fatalf("serve: %v", err)
+	}
+}
+
+func configAddr(cfg *config.Config) string {
+	host := strings.TrimSpace(cfg.Server.Host)
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	port := cfg.Server.Port
+	if port == 0 {
+		port = 8080
+	}
+	return net.JoinHostPort(host, fmt.Sprintf("%d", port))
+}
