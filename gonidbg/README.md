@@ -51,7 +51,7 @@ unidbg 是模拟 Android native 库的事实标准,但它跑在 JVM 上,依赖�
 - [zig](https://ziglang.org/download/),需在 `PATH` 中,用作 cgo 的 C/C++ 交叉编译器,不需要 gcc 或 MSVC。
 - 一个 CPU 引擎:
   - Unicorn(默认):构建脚本会用 `pip install unicorn` 自动 vendoring。
-  - dynarmic(可选,更快):跑一次 `./build-dynarmic.sh` 完成 vendoring 和静态编译,详见 [BUILD.md](BUILD.md)。
+  - dynarmic(可选,更快):跑一次 `../third_party/build-engines.sh` 完成 vendoring 和静态编译,详见 [BUILD.md](BUILD.md)。
 
 ### 构建并运行示例
 
@@ -187,7 +187,7 @@ gonidbg/
 
 ## 从源码构建 / 引擎
 
-完整的工具链(用 zig 当 C/C++ 编译器)、纯 Go 层与引擎层、静态 dynarmic 构建(`build-dynarmic.sh`)以及 Windows/Linux 说明,都在 [BUILD.md](BUILD.md) 里。
+完整的工具链(用 zig 当 C/C++ 编译器)、纯 Go 层与引擎层、静态 dynarmic 构建(`../third_party/build-engines.sh`)以及 Windows/Linux 说明,都在 [BUILD.md](BUILD.md) 里。
 
 ```bash
 # 纯 Go 层随处可 build/test(无引擎、无 cgo):

@@ -30,8 +30,8 @@
 - Verified adding two warmed workers returns `{"code":0,"msg":"success","data":3}` and concurrent requests no longer trigger ECDH callbacks.
 - Added `qsign/internal/exchange/packet_handler.go` as a thin PacketHandler wrapper over the existing exchange client.
 - Added `qsign/internal/exchange/packet_handler_test.go` to cover connect/send/disconnect behavior and nil handling.
-- Vendored dynarmic into `/Users/doumsg/dynvendor` using `gonidbg/build-dynarmic.sh`.
-- Fixed the macOS-safe `sed -i` usage in `gonidbg/build-dynarmic.sh`.
+- Vendored dynarmic into `/Users/doumsg/dynvendor` using `third_party/build-dynarmic.sh`.
+- Fixed the macOS-safe `sed -i` usage in `third_party/build-dynarmic.sh`.
 - Added `qsign/cmd/kq-web` as a standalone HTTP entrypoint that accepts both bare routes and `/api/*` prefixed routes.
 - Kept the existing `qsign/cmd/qsign-server` entrypoint intact.
 - Removed one stale unused import in `gonidbg/emulator/hostfns.go` so the workspace compiles cleanly again.

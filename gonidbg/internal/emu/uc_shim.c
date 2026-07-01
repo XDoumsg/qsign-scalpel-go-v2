@@ -4,7 +4,10 @@
 #include <string.h>
 #include <stdlib.h>
 
-#if defined(_WIN32)
+#if defined(GONIDBG_UNICORN_STATIC)
+static void *dlload(const char *p) { (void)p; return (void *)1; }
+static void *dlfn(void *h, const char *n) { (void)h; (void)n; return NULL; }
+#elif defined(_WIN32)
 #include <windows.h>
 static void *dlload(const char *p) { return (void *)LoadLibraryA(p); }
 static void *dlfn(void *h, const char *n) { return (void *)GetProcAddress((HMODULE)h, n); }
@@ -59,14 +62,45 @@ static pf_ctx_alloc P_ctxalloc; static pf_ctx_save P_ctxsave;
 static pf_ctx_restore P_ctxrestore; static pf_ctx_free P_ctxfree;
 
 int ucs_load(const char *path) {
+#if defined(GONIDBG_UNICORN_STATIC)
+	(void)path;
+	P_open=uc_open;        P_close=uc_close;
+	P_rr=uc_reg_read;      P_rw=uc_reg_write;
+	P_map=(pf_mem_map)uc_mem_map;      P_unmap=(pf_mem_unmap)uc_mem_unmap;
+	P_prot=(pf_mem_protect)uc_mem_protect;
+	P_mw=(pf_mem_write)uc_mem_write;   P_mr=(pf_mem_read)uc_mem_read;
+	P_start=uc_emu_start;  P_stop=uc_emu_stop;
+	P_hadd=uc_hook_add;    P_hdel=uc_hook_del;
+	P_ver=uc_version;      P_serr=uc_strerror;
+	P_ctl=(pf_ctl)uc_ctl;
+	P_ctxalloc=uc_context_alloc;
+	P_ctxsave=uc_context_save;
+	P_ctxrestore=uc_context_restore;
+	P_ctxfree=uc_context_free;
+	return 0;
+#else
 	const char *env = getenv("GONIDBG_UNICORN");
 	void *h = NULL;
 	if (path && path[0]) h = dlload(path);
 	if (!h && env && env[0]) h = dlload(env);
 #if defined(_WIN32)
 	if (!h) h = dlload("unicorn.dll");
+	if (!h) h = dlload("third_party/vendor/unicorn/bin/unicorn.dll");
+	if (!h) h = dlload("../third_party/vendor/unicorn/bin/unicorn.dll");
 	if (!h) h = dlload("C:/ucvendor/unicorn.dll");
 #else
+	if (!h) h = dlload("./libunicorn.2.dylib");
+	if (!h) h = dlload("./libunicorn.dylib");
+	if (!h) h = dlload("./libunicorn.so.2");
+	if (!h) h = dlload("./libunicorn.so");
+	if (!h) h = dlload("../third_party/vendor/unicorn/lib/libunicorn.2.dylib");
+	if (!h) h = dlload("../third_party/vendor/unicorn/lib/libunicorn.dylib");
+	if (!h) h = dlload("../third_party/vendor/unicorn/lib/libunicorn.so.2");
+	if (!h) h = dlload("../third_party/vendor/unicorn/lib/libunicorn.so");
+	if (!h) h = dlload("third_party/vendor/unicorn/lib/libunicorn.2.dylib");
+	if (!h) h = dlload("third_party/vendor/unicorn/lib/libunicorn.dylib");
+	if (!h) h = dlload("third_party/vendor/unicorn/lib/libunicorn.so.2");
+	if (!h) h = dlload("third_party/vendor/unicorn/lib/libunicorn.so");
 	if (!h) h = dlload("/opt/homebrew/lib/libunicorn.2.dylib");
 	if (!h) h = dlload("/opt/homebrew/lib/libunicorn.dylib");
 	if (!h) h = dlload("/usr/local/lib/libunicorn.2.dylib");
@@ -96,6 +130,7 @@ int ucs_load(const char *path) {
 	if (!P_open||!P_close||!P_rr||!P_rw||!P_map||!P_unmap||!P_prot||
 	    !P_mw||!P_mr||!P_start||!P_stop||!P_hadd||!P_hdel) return 2;
 	return 0;
+#endif
 }
 
 unsigned int ucs_version(unsigned int *M, unsigned int *m){ return P_ver?P_ver(M,m):0; }

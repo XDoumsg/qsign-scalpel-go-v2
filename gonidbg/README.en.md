@@ -51,7 +51,7 @@ unidbg is the de-facto tool for emulating Android native libraries, but it runs 
 - [zig](https://ziglang.org/download/) on `PATH`, used as the C/C++ cross-compiler for cgo (no gcc or MSVC needed).
 - One CPU engine:
   - Unicorn (default): the build script vendors it via `pip install unicorn` automatically.
-  - dynarmic (optional, faster): run `./build-dynarmic.sh` once to vendor and statically build it. See [BUILD.md](BUILD.md).
+  - dynarmic (optional, faster): run `../third_party/build-engines.sh` once to vendor and statically build it. See [BUILD.md](BUILD.md).
 
 ### Build & run the example
 
@@ -183,7 +183,7 @@ Not yet (roadmap, and PRs are welcome):
 
 ## Building from source / engines
 
-See [BUILD.md](BUILD.md) for the full toolchain (zig as the C/C++ compiler), the pure-Go and engine layers, the static dynarmic build (`build-dynarmic.sh`), and the Windows/Linux notes.
+See [BUILD.md](BUILD.md) for the full toolchain (zig as the C/C++ compiler), the pure-Go and engine layers, the static dynarmic build (`../third_party/build-engines.sh`), and the Windows/Linux notes.
 
 ```bash
 # pure-Go layer builds and tests anywhere (no engine, no cgo):

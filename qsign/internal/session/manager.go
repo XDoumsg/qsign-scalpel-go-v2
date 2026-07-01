@@ -60,6 +60,12 @@ type sessionEntry struct {
 	lastUsed time.Time
 }
 
+type evictionCandidate struct {
+	key   key
+	index int
+	entry *sessionEntry
+}
+
 type createCall struct {
 	done     chan struct{}
 	sessions []*Session
@@ -261,13 +267,10 @@ func (m *Manager) Get(ctx context.Context, envData env.Data, version string) (*S
 	if m.cfg.ShareToken && protocol.Count > 1 {
 		target = protocol.Count
 	}
-	m.mu.Lock()
-	if m.maxSession > 0 && m.totalSessionCountLocked()+target > m.maxSession {
-		delete(m.creating, k)
-		m.mu.Unlock()
-		return nil, fmt.Errorf("session limit reached")
+	if err := m.ensureSessionCapacity(target); err != nil {
+		m.finishCreate(k, call, nil, err)
+		return nil, err
 	}
-	m.mu.Unlock()
 	created, err := m.createSessions(ctx, envData, protocol, target)
 	if err != nil {
 		m.finishCreate(k, call, nil, err)
@@ -314,12 +317,9 @@ func (m *Manager) AddWorker(ctx context.Context, version string, count int) (int
 		return 0, err
 	}
 	k := key{Version: protocol.Version}
-	m.mu.Lock()
-	if m.maxSession > 0 && m.totalSessionCountLocked()+count > m.maxSession {
-		m.mu.Unlock()
-		return 0, fmt.Errorf("session limit reached")
+	if err := m.ensureSessionCapacity(count); err != nil {
+		return 0, err
 	}
-	m.mu.Unlock()
 	envData := m.workerEnv(protocol)
 	created, err := m.createSessions(ctx, envData, protocol, count)
 	if err != nil {
@@ -689,6 +689,117 @@ func (m *Manager) totalSessionCountLocked() int {
 		total += len(list)
 	}
 	return total
+}
+
+func (m *Manager) ensureSessionCapacity(needed int) error {
+	if m == nil || m.maxSession <= 0 || needed <= 0 {
+		return nil
+	}
+	skipped := make(map[*Session]bool)
+	for {
+		m.mu.Lock()
+		if m.totalSessionCountLocked()+needed <= m.maxSession {
+			m.mu.Unlock()
+			return nil
+		}
+		candidate, ok := m.popOldestSessionCandidateLocked(skipped)
+		m.mu.Unlock()
+		if !ok {
+			return fmt.Errorf("session limit reached")
+		}
+		closed, err := candidate.entry.session.CloseIfIdle()
+		if err != nil {
+			return err
+		}
+		if closed {
+			m.mu.Lock()
+			m.cleanupEmptyKeyLocked(candidate.key)
+			m.mu.Unlock()
+			continue
+		}
+		skipped[candidate.entry.session] = true
+		m.mu.Lock()
+		m.restoreSessionCandidateLocked(candidate)
+		m.mu.Unlock()
+	}
+}
+
+func (m *Manager) popOldestSessionCandidateLocked(skipped map[*Session]bool) (*evictionCandidate, bool) {
+	var (
+		bestKey   key
+		bestIndex = -1
+		bestEntry *sessionEntry
+	)
+	for k, list := range m.sessions {
+		if m.replacing[k] != nil {
+			continue
+		}
+		for i, entry := range list {
+			if entry == nil || entry.session == nil || entry.session.IsClosed() || skipped[entry.session] {
+				continue
+			}
+			if bestEntry == nil || entry.lastUsed.Before(bestEntry.lastUsed) {
+				bestKey = k
+				bestIndex = i
+				bestEntry = entry
+			}
+		}
+	}
+	if bestEntry == nil {
+		return nil, false
+	}
+	list := m.sessions[bestKey]
+	copy(list[bestIndex:], list[bestIndex+1:])
+	list[len(list)-1] = nil
+	list = list[:len(list)-1]
+	if len(list) == 0 {
+		delete(m.sessions, bestKey)
+		delete(m.next, bestKey)
+	} else {
+		m.sessions[bestKey] = list
+		next := m.next[bestKey]
+		if next > bestIndex {
+			next--
+		}
+		if next >= len(list) {
+			next = 0
+		}
+		m.next[bestKey] = next
+	}
+	return &evictionCandidate{key: bestKey, index: bestIndex, entry: bestEntry}, true
+}
+
+func (m *Manager) restoreSessionCandidateLocked(candidate *evictionCandidate) {
+	if candidate == nil || candidate.entry == nil || candidate.entry.session == nil || candidate.entry.session.IsClosed() {
+		if candidate != nil {
+			m.cleanupEmptyKeyLocked(candidate.key)
+		}
+		return
+	}
+	list := m.sessions[candidate.key]
+	index := candidate.index
+	if index < 0 || index > len(list) {
+		index = len(list)
+	}
+	list = append(list, nil)
+	copy(list[index+1:], list[index:])
+	list[index] = candidate.entry
+	m.sessions[candidate.key] = list
+	if _, ok := m.next[candidate.key]; !ok {
+		m.next[candidate.key] = 0
+	} else if m.next[candidate.key] > index {
+		m.next[candidate.key]++
+	}
+}
+
+func (m *Manager) cleanupEmptyKeyLocked(k key) {
+	if len(m.sessions[k]) > 0 {
+		return
+	}
+	delete(m.sessions, k)
+	delete(m.next, k)
+	delete(m.replacing, k)
+	m.deleteEnvForKeyLocked(k)
 }
 
 func signRequestForInit(protocol config.Protocol) sign.Request {

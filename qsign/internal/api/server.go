@@ -357,6 +357,7 @@ func (s *Server) handleSign(w http.ResponseWriter, r *http.Request) {
 	callbackStarted := time.Now()
 	if callbackCount > 0 && s.processCallbackPackets(ctx, sess, packets) {
 		callbackMS = elapsedMS(callbackStarted)
+		packets = removeECDHCallbackPackets(packets)
 		resignStarted := time.Now()
 		result, err = sess.Sign(ctx, req)
 		if err != nil {
@@ -364,7 +365,9 @@ func (s *Server) handleSign(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		resignMS = elapsedMS(resignStarted)
-		packets = s.sessionPackets(sess)
+		if updater, ok := sess.(interface{ SetPackets([]channel.SsoPacket) }); ok {
+			updater.SetPackets(packets)
+		}
 	}
 	_ = input
 	packStarted := time.Now()

@@ -49,7 +49,7 @@ MCPU="${MCPU:-baseline}"
 CFLAG=""; [ -z "$ZIG_TARGET" ] && CFLAG="-mcpu=$MCPU"
 # separate build dir per target so a cross configure never clashes with the host
 # CMakeCache (CMAKE_SYSTEM_NAME can't change in place); unset => "$DYN_SRC/build".
-BUILD_DIR="$DYN_SRC/build${ZIG_TARGET:+-$ZIG_TARGET}"
+BUILD_DIR="${BUILD_DIR:-$DYN_SRC/build${ZIG_TARGET:+-$ZIG_TARGET}}"
 
 command -v zig >/dev/null || { echo "need 'zig' in PATH"; exit 1; }
 command -v git >/dev/null || { echo "need 'git' in PATH"; exit 1; }
@@ -123,7 +123,7 @@ if command -v cygpath >/dev/null; then            # Windows: .cmd wrappers
   AR_W="$ZIGW_DIR/zig-ar.cmd"; RANLIB_W="$ZIGW_DIR/zig-ranlib.cmd"
 else                                              # POSIX: .sh wrappers
   printf '#!/usr/bin/env bash\nexec zig cc %s %s "$@"\n'  "$TFLAG" "$CFLAG" > "$ZIGW_DIR/zig-cc";     chmod +x "$ZIGW_DIR/zig-cc"
-  printf '#!/usr/bin/env bash\nexec zig c++ %s %s "$@"\n' "$TFLAG" "$CFLAG" > "$ZIGW_DIR/zig-cxx";    chmod +x "$ZIGW_DIR/zig-cxx"
+  printf '#!/usr/bin/env bash\nexec zig c++ %s %s -Wno-nullability-completeness "$@"\n' "$TFLAG" "$CFLAG" > "$ZIGW_DIR/zig-cxx";    chmod +x "$ZIGW_DIR/zig-cxx"
   printf '#!/usr/bin/env bash\nexec zig ar "$@"\n'              > "$ZIGW_DIR/zig-ar";     chmod +x "$ZIGW_DIR/zig-ar"
   printf '#!/usr/bin/env bash\nexec zig ranlib "$@"\n'         > "$ZIGW_DIR/zig-ranlib"; chmod +x "$ZIGW_DIR/zig-ranlib"
   CC_W="$ZIGW_DIR/zig-cc"; CXX_W="$ZIGW_DIR/zig-cxx"; AR_W="$ZIGW_DIR/zig-ar"; RANLIB_W="$ZIGW_DIR/zig-ranlib"

@@ -22,6 +22,7 @@ var ErrClosed = errors.New("session closed")
 
 var (
 	sessionBorrowTimeout = 60 * time.Second
+	sessionWarmupTimeout = 60 * time.Second
 	sessionTaskTimeout   = 10 * time.Second
 )
 
@@ -44,11 +45,12 @@ type Options struct {
 }
 
 type Session struct {
-	Env     env.Data
-	Runtime *runtime.QSecRuntime
-	signer  Signer
-	serial  chan struct{}
-	closed  atomic.Bool
+	Env           env.Data
+	Runtime       *runtime.QSecRuntime
+	signer        Signer
+	serial        chan struct{}
+	closed        atomic.Bool
+	runtimeClosed atomic.Bool
 }
 
 type Signer func(ctx context.Context, req sign.Request) (*sign.Result, error)
@@ -101,8 +103,8 @@ func New(ctx context.Context, opts Options) (*Session, error) {
 		Runtime: rt,
 		serial:  make(chan struct{}, 1),
 	}
-	if err := s.withSerial(ctx, rt.InitFEKit); err != nil {
-		_ = rt.Close()
+	if err := s.withSerialTimeout(ctx, sessionWarmupTimeout, rt.InitFEKit); err != nil {
+		_ = s.Close()
 		return nil, err
 	}
 	return s, nil
@@ -455,6 +457,10 @@ func (s *Session) CloseIfIdle() (bool, error) {
 }
 
 func (s *Session) withSerial(ctx context.Context, fn func() error) error {
+	return s.withSerialTimeout(ctx, sessionTaskTimeout, fn)
+}
+
+func (s *Session) withSerialTimeout(ctx context.Context, timeout time.Duration, fn func() error) error {
 	if s == nil {
 		return ErrClosed
 	}
@@ -469,40 +475,60 @@ func (s *Session) withSerial(ctx context.Context, fn func() error) error {
 	if err := s.acquire(borrowCtx); err != nil {
 		return err
 	}
-	defer s.release()
 	if s.closed.Load() {
+		s.release()
 		return ErrClosed
 	}
 	select {
 	case <-ctx.Done():
+		s.release()
 		return ctx.Err()
 	default:
 	}
-	if sessionTaskTimeout <= 0 {
+	if timeout <= 0 {
+		defer s.release()
 		return fn()
 	}
 	done := make(chan error, 1)
 	go func() {
+		defer s.release()
 		done <- fn()
 	}()
-	timer := time.NewTimer(sessionTaskTimeout)
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case err := <-done:
 		return err
 	case <-timer.C:
-		_ = s.closeLocked()
+		s.abandonAfter(done)
 		return context.DeadlineExceeded
 	case <-ctx.Done():
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			_ = s.closeLocked()
+			s.abandonAfter(done)
 		}
 		return ctx.Err()
 	}
 }
 
+func (s *Session) abandonAfter(done <-chan error) {
+	if s == nil || !s.closed.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		<-done
+		_ = s.closeRuntime()
+	}()
+}
+
 func (s *Session) closeLocked() error {
 	if s == nil || !s.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	return s.closeRuntime()
+}
+
+func (s *Session) closeRuntime() error {
+	if s == nil || !s.runtimeClosed.CompareAndSwap(false, true) {
 		return nil
 	}
 	if s.Runtime == nil {

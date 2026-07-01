@@ -316,6 +316,10 @@ func (f *callbackSession) Sign(ctx context.Context, req sign.Request) (*sign.Res
 		}
 		return &sign.Result{Sign: []byte{0x01}, Extra: []byte{0x02}, Token: []byte{0x03}}, nil
 	}
+	f.packets = []channel.SsoPacket{
+		{Cmd: "trpc.o3.ecdh_access.EcdhAccess.SsoSecureA2Establish", DataHex: "0c0d", CallbackID: 43},
+		{Cmd: "wtlogin.login", DataHex: "ee", CallbackID: 100},
+	}
 	return &sign.Result{Sign: []byte{0xaa}, Extra: []byte{0xbb}, Token: []byte{0xcc}}, nil
 }
 
@@ -388,7 +392,7 @@ func TestSignProcessesECDHCallbackAndResigns(t *testing.T) {
 	if fake.clearCalls != 0 {
 		t.Fatalf("clear calls = %d", fake.clearCalls)
 	}
-	if fake.setCalls != 1 {
+	if fake.setCalls != 2 {
 		t.Fatalf("set calls = %d", fake.setCalls)
 	}
 	if sender.sentCmd != "trpc.o3.ecdh_access.EcdhAccess.SsoEstablishShareKey" || !bytes.Equal(sender.sentBody, []byte{0x0a, 0x0b}) {
@@ -405,6 +409,12 @@ func TestSignProcessesECDHCallbackAndResigns(t *testing.T) {
 	}
 	if strings.Contains(resp.Body.String(), `"cmd":"trpc.o3.ecdh_access.EcdhAccess.SsoEstablishShareKey"`) {
 		t.Fatalf("ECDH callback should be consumed after resign, body=%s", resp.Body.String())
+	}
+	if strings.Contains(resp.Body.String(), `"cmd":"trpc.o3.ecdh_access.EcdhAccess.SsoSecureA2Establish"`) {
+		t.Fatalf("ECDH callback created during resign should not be returned, body=%s", resp.Body.String())
+	}
+	if strings.Contains(resp.Body.String(), `"callback_id":100`) || strings.Contains(resp.Body.String(), `"body":"ee"`) {
+		t.Fatalf("callbacks created during resign should not be returned, body=%s", resp.Body.String())
 	}
 	if !strings.Contains(resp.Body.String(), `"sign":"aa"`) {
 		t.Fatalf("expected resigned result, body=%s", resp.Body.String())

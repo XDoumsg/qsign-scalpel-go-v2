@@ -88,7 +88,7 @@ func TestSessionBorrowTimesOut(t *testing.T) {
 	}
 }
 
-func TestSessionTaskTimeoutClosesSession(t *testing.T) {
+func TestSessionTaskTimeoutAbandonsSessionWithoutBlocking(t *testing.T) {
 	oldTaskTimeout := sessionTaskTimeout
 	defer func() { sessionTaskTimeout = oldTaskTimeout }()
 	sessionTaskTimeout = 20 * time.Millisecond
@@ -101,7 +101,6 @@ func TestSessionTaskTimeoutClosesSession(t *testing.T) {
 		<-release
 		return &sign.Result{Sign: []byte{0x01}}, nil
 	}
-	defer close(release)
 
 	_, err := sess.Sign(context.Background(), sign.Request{})
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -114,6 +113,42 @@ func TestSessionTaskTimeoutClosesSession(t *testing.T) {
 	}
 	if !sess.IsClosed() {
 		t.Fatal("expected timed-out session to be closed")
+	}
+	select {
+	case sess.serial <- struct{}{}:
+		t.Fatal("expected timed-out operation to keep the serial slot until it exits")
+	default:
+	}
+	close(release)
+	time.Sleep(20 * time.Millisecond)
+	select {
+	case sess.serial <- struct{}{}:
+		sess.release()
+	default:
+		t.Fatal("expected serial slot to release after operation exits")
+	}
+}
+
+func TestSessionWarmupUsesSeparateTimeout(t *testing.T) {
+	oldTaskTimeout := sessionTaskTimeout
+	oldWarmupTimeout := sessionWarmupTimeout
+	defer func() {
+		sessionTaskTimeout = oldTaskTimeout
+		sessionWarmupTimeout = oldWarmupTimeout
+	}()
+	sessionTaskTimeout = 10 * time.Millisecond
+	sessionWarmupTimeout = 100 * time.Millisecond
+
+	sess := NewSkeleton(env.Data{Protocol: config.Protocol{Qua: "test-qua"}})
+	err := sess.withSerialTimeout(context.Background(), sessionWarmupTimeout, func() error {
+		time.Sleep(30 * time.Millisecond)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("warmup err = %v", err)
+	}
+	if sess.IsClosed() {
+		t.Fatal("expected warmup to keep session open")
 	}
 }
 
@@ -784,7 +819,7 @@ func TestManagerConcurrentFetchCreatesQQVersionPoolOnce(t *testing.T) {
 	}
 }
 
-func TestManagerHonorsMaxSessionCount(t *testing.T) {
+func TestManagerEvictsOldestIdleSessionAtMaxSessionCount(t *testing.T) {
 	cfg := &config.Config{
 		InitVersion:     "9.1.16",
 		AutoRegister:    true,
@@ -807,9 +842,64 @@ func TestManagerHonorsMaxSessionCount(t *testing.T) {
 	if _, err := manager.Fetch(context.Background(), env.Data{UIN: 10086, AndroidID: "android-a", GUID: "guid-a"}, "9.1.16"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.AddWorker(context.Background(), "9.1.16", 1); err == nil {
-		t.Fatal("expected max session count error")
+	workerCount, err := manager.AddWorker(context.Background(), "9.1.16", 1)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if workerCount != 1 {
+		t.Fatalf("worker count = %d, want 1", workerCount)
+	}
+	if manager.Contains(10086) {
+		t.Fatal("expected oldest user session registration to be removed")
+	}
+	manager.mu.Lock()
+	if got := manager.totalSessionCountLocked(); got != 1 {
+		manager.mu.Unlock()
+		t.Fatalf("total sessions = %d, want 1", got)
+	}
+	manager.mu.Unlock()
+}
+
+func TestManagerReturnsLimitWhenAllSessionsBusy(t *testing.T) {
+	cfg := &config.Config{
+		InitVersion:     "9.1.16",
+		AutoRegister:    true,
+		ShareToken:      true,
+		MaxSessionCount: 1,
+		Protocols: []config.Protocol{{
+			Version: "9.1.16",
+			Path:    "library/9.1.16",
+			Qua:     "V1_AND_SQ_9.1.16_8032_YYB_D",
+			Count:   1,
+		}},
+	}
+	manager, err := NewManager(ManagerOptions{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		return newSignedSkeleton(opts.Env), nil
+	}
+	first, err := manager.Fetch(context.Background(), env.Data{UIN: 10086, AndroidID: "android-a", GUID: "guid-a"}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.acquire(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer first.release()
+	if _, err := manager.AddWorker(context.Background(), "9.1.16", 1); err == nil {
+		t.Fatal("expected max session count error when every session is busy")
+	}
+	if !manager.Contains(10086) {
+		t.Fatal("expected busy user session to remain registered")
+	}
+	manager.mu.Lock()
+	if got := manager.totalSessionCountLocked(); got != 1 {
+		manager.mu.Unlock()
+		t.Fatalf("total sessions = %d, want 1", got)
+	}
+	manager.mu.Unlock()
 }
 
 func TestManagerReplacesExpiredSessionWhenIdle(t *testing.T) {

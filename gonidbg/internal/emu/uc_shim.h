@@ -1,6 +1,6 @@
-// uc_shim: thin cross-platform C wrapper over libunicorn (loaded at RUNTIME via
-// LoadLibrary/dlopen, so the Go link step never needs an import lib — only the
-// headers at compile time).
+// uc_shim: thin cross-platform C wrapper over libunicorn. By default libunicorn
+// is loaded at runtime via LoadLibrary/dlopen; define GONIDBG_UNICORN_STATIC to
+// link libunicorn.a directly into the final binary/shared library.
 //
 // On Windows the engine is confined to a dedicated C thread and all uc_* calls
 // are marshalled to it via a command pump. This is required because unicorn

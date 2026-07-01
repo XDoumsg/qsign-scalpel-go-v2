@@ -1,0 +1,15 @@
+# local engine build products
+/third_party/build/
+/third_party/vendor/
+
+# local binaries / traces
+/bin/
+/qsign/bin/
+/dist/
+*.log
+*.tmp
+
+# editor / OS
+.DS_Store
+.idea/
+.vscode/
