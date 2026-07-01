@@ -12,6 +12,7 @@
 package emu
 
 /*
+#cgo darwin CFLAGS: -I/opt/homebrew/include -I/usr/local/include
 #include "uc_shim.h"
 */
 import "C"

@@ -110,7 +110,7 @@ func TestWritableOpenSeedsOverlayFromVFSUntilTruncated(t *testing.T) {
 	pathAddr := uint64(0x1000)
 	writeCString(t, be, pathAddr, "/sdcard/Android/.android_lq")
 
-	v := vfs.New(t.TempDir(), 1234, "proc")
+	v := vfs.New(t.TempDir(), 1234, 2032, "proc")
 	v.SetFallback(func(guest string) ([]byte, bool, error) {
 		if guest == "/sdcard/Android/.android_lq" {
 			return []byte("seed-data"), true, nil
@@ -145,7 +145,7 @@ func TestStatSyscallsReturnResolverErrno(t *testing.T) {
 	pathAddr := uint64(0x1000)
 	writeCString(t, be, pathAddr, "/data/user/999")
 
-	v := vfs.New(t.TempDir(), 1234, "proc")
+	v := vfs.New(t.TempDir(), 1234, 2032, "proc")
 	v.SetFallback(func(guest string) ([]byte, bool, error) {
 		if guest == "/data/user/999" {
 			return nil, true, &os.PathError{Op: "open", Path: guest, Err: syscall.EACCES}

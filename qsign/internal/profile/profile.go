@@ -12,10 +12,12 @@ import (
 
 const (
 	DefaultPackageName          = "com.tencent.mobileqq"
-	PackageUID                  = int32(10000)
+	PackageUID                  = int32(10272)
+	DefaultPID                  = 20019
+	DefaultPPID                 = 2032
 	ErrnoENOENT                 = 2
 	ErrnoEACCES                 = 13
-	DefaultQSignVersion         = "9.1.16"
+	DefaultQSignVersion         = "9.1.55"
 	ReportVersion               = "6.100.248"
 	ReportAndroidOS             = "12"
 	ReportBrand                 = "Redmi"
@@ -24,7 +26,7 @@ const (
 	BuildSDKInt                 = int32(26)
 	ApplicationTargetSDKVersion = int32(29)
 	DefaultRandomSeed           = "qsign-go-deterministic-urandom-seed-0123456789"
-	DefaultBootID               = "00000000-0000-4000-8000-000000000000"
+	DefaultBootID               = "64c3a6bf-137c-4736-aaf0-c9686ab91c3f"
 	QSecSignatureMD5            = "90721E0B3A587F77503B6ABEDD960C2E"
 	DefaultDeviceUUID           = "00000000-0000-4000-8000-000000000001"
 	DefaultWVUUID               = "00000000-0000-4000-8000-000000000002"
@@ -35,6 +37,8 @@ const (
 	EnvEpoch                    = "QSIGN_EPOCH"
 	EnvRandomSeed               = "QSIGN_RANDOM_SEED"
 	EnvUID                      = "QSIGN_UID"
+	EnvPID                      = "QSIGN_PID"
+	EnvPPID                     = "QSIGN_PPID"
 )
 
 type RuntimeControls struct {
@@ -42,18 +46,36 @@ type RuntimeControls struct {
 	Epoch      int64
 	RandomSeed string
 	UID        int32
+	PID        int
+	PPID       int
+}
+
+func DefaultRuntimeControls() RuntimeControls {
+	return RuntimeControls{
+		UID:  PackageUID,
+		PID:  DefaultPID,
+		PPID: DefaultPPID,
+	}
 }
 
 func RuntimeControlsFromEnv(lookup func(string) string) RuntimeControls {
 	if lookup == nil {
 		lookup = func(string) string { return "" }
 	}
-	return RuntimeControls{
-		Verbose:    strings.TrimSpace(lookup(EnvVerbose)) == "1",
-		Epoch:      int64Control(lookup(EnvEpoch)),
-		RandomSeed: strings.TrimSpace(lookup(EnvRandomSeed)),
-		UID:        int32Control(lookup(EnvUID)),
+	controls := DefaultRuntimeControls()
+	controls.Verbose = strings.TrimSpace(lookup(EnvVerbose)) == "1"
+	controls.Epoch = int64Control(lookup(EnvEpoch))
+	controls.RandomSeed = strings.TrimSpace(lookup(EnvRandomSeed))
+	if uid := int32Control(lookup(EnvUID)); uid > 0 {
+		controls.UID = uid
 	}
+	if pid := int(int32Control(lookup(EnvPID))); pid > 0 {
+		controls.PID = pid
+	}
+	if ppid := int(int32Control(lookup(EnvPPID))); ppid > 0 {
+		controls.PPID = ppid
+	}
+	return controls
 }
 
 func RuntimeUID(epochSeconds int64, override int32) int32 {
@@ -270,7 +292,7 @@ CPU variant	: 0x2
 CPU part	: 0xd48
 CPU revision	: 0
 `)
-	return []byte(block)
+	return []byte(block + "\n")
 }
 
 func RuntimeMemInfo() []byte {
@@ -770,7 +792,7 @@ func DefaultDTCProfile() DTCProfile {
 		ScreenSize:     "[800,1217]",
 		Storage:        "137438953471",
 		IME:            "com.netease.nemu_vinput.nemu/com.android.inputmethodcommon.SoftKeyboard",
-		UID:            "10000",
+		UID:            strconv.Itoa(int(PackageUID)),
 		BatteryCap:     "",
 		PluginInfo:     "adb|1|[com.android.settings:无障碍功能菜单]|[]|0|-1",
 	}

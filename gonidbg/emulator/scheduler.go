@@ -1,7 +1,9 @@
 package emulator
 
 import (
+	"encoding/binary"
 	"fmt"
+	"os"
 
 	"github.com/sisi0318/gonidbg/internal/emu"
 )
@@ -23,7 +25,10 @@ const (
 	fiberStackSize = 0x100000 // 1 MiB guest stack per fiber
 	fiberSliceCap  = 20000    // serviced syscalls per slice before preemption
 	fiberMaxSlices = 80       // cap total slices per fiber (bounds daemon loops)
-	schedMaxRounds = 100000   // safety bound on scheduler rounds
+	// Watchdog loops that repeatedly nanosleep can otherwise dominate the
+	// cooperative scheduler before the detector thread reaches its proc probes.
+	fiberSleepParkThreshold = 4
+	schedMaxRounds          = 100000 // safety bound on scheduler rounds
 )
 
 // fiberState tracks where a fiber is in its lifecycle.
@@ -47,11 +52,13 @@ const (
 
 // AArch64 syscall numbers the scheduler intercepts to drive switching.
 const (
-	sysNRfutex          = 98
-	sysNRnanosleep      = 101
-	sysNRclockNanosleep = 115
-	futexOpWait         = 0
-	futexOpWake         = 1
+	sysNRfutex                = 98
+	sysNRnanosleep            = 101
+	sysNRclockNanosleep       = 115
+	futexOpWait               = 0
+	futexOpWake               = 1
+	futexOpWaitBitset         = 9
+	errnoEAGAIN         int64 = 11
 )
 
 // fiber is one guest thread spawned via pthread_create.
@@ -59,12 +66,25 @@ type fiber struct {
 	id       int
 	routine  uint64         // start_routine
 	arg      uint64         // its argument
+	tid      int            // Linux-style thread id reported to guest syscalls
 	sp       uint64         // dedicated stack top
 	started  bool           // false until first run
 	ctx      emu.CPUContext // saved full CPU context while suspended
 	state    fiberState
 	waitAddr uint64 // futex uaddr it parked on
 	slices   int    // slices consumed (budget)
+	sleepRun int    // consecutive sleep yields from watchdog-style loops
+}
+
+func threadTracef(format string, args ...any) {
+	path := os.Getenv("GONIDBG_THREAD_TRACE")
+	if path == "" {
+		return
+	}
+	if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+		_, _ = fmt.Fprintf(f, format, args...)
+		_ = f.Close()
+	}
 }
 
 // newFiber registers a pthread_create'd start routine as a runnable fiber with
@@ -76,11 +96,32 @@ func (e *Emulator) newFiber(routine, arg uint64) *fiber {
 		id:      e.nextFiberID,
 		routine: routine,
 		arg:     arg,
+		tid:     e.threadIDForFiber(e.nextFiberID),
 		sp:      base + fiberStackSize - 0x200, // 16-aligned, headroom
 		state:   fsRunnable,
 	}
 	e.fibers = append(e.fibers, f)
+	threadTracef("new fiber=%d tid=%d routine=0x%x sym=%q arg=0x%x sp=0x%x\n", f.id, f.tid, routine, e.NearestSym(routine), arg, f.sp)
 	return f
+}
+
+func (e *Emulator) threadIDForFiber(id int) int {
+	pid := e.cfg.Pid
+	if pid == 0 {
+		pid = defaultPid
+	}
+	return pid + id
+}
+
+func (e *Emulator) currentThreadID() int {
+	if e.curFiber != nil {
+		return e.curFiber.tid
+	}
+	pid := e.cfg.Pid
+	if pid == 0 {
+		pid = defaultPid
+	}
+	return pid
 }
 
 // PendingThreads reports how many fibers are not yet finished.
@@ -101,9 +142,12 @@ func (e *Emulator) PendingThreads() int {
 // run, so a top-level call's stack/registers are unaffected. Returns the number
 // of slices executed.
 func (e *Emulator) RunThreads() (int, error) {
+	e.wakeSleepingFibers()
 	if !e.anyRunnable() {
+		threadTracef("runthreads skipped pending=%d runnable=false\n", e.PendingThreads())
 		return 0, nil
 	}
+	threadTracef("runthreads begin pending=%d fibers=%d\n", e.PendingThreads(), len(e.fibers))
 	// Preserve the main thread's full register state across the fiber slices.
 	mainCtx, err := e.be.SaveContext()
 	if err != nil {
@@ -118,7 +162,7 @@ func (e *Emulator) RunThreads() (int, error) {
 	for round := 0; round < schedMaxRounds; round++ {
 		progressed := false
 		for _, f := range e.fibers {
-			if f.state != fsRunnable && f.state != fsSleeping {
+			if f.state != fsRunnable {
 				continue
 			}
 			if f.slices >= fiberMaxSlices {
@@ -135,6 +179,7 @@ func (e *Emulator) RunThreads() (int, error) {
 			break
 		}
 	}
+	threadTracef("runthreads end ran=%d pending=%d\n", ran, e.PendingThreads())
 	return ran, nil
 }
 
@@ -145,6 +190,7 @@ func (e *Emulator) RunThreadSlices(n int) (int, error) {
 	}
 	ran := 0
 	for i := 0; i < n; i++ {
+		threadTracef("runslices round=%d/%d\n", i+1, n)
 		more, err := e.RunThreads()
 		ran += more
 		if err != nil {
@@ -159,11 +205,19 @@ func (e *Emulator) RunThreadSlices(n int) (int, error) {
 
 func (e *Emulator) anyRunnable() bool {
 	for _, f := range e.fibers {
-		if f.state == fsRunnable || f.state == fsSleeping {
+		if f.state == fsRunnable {
 			return true
 		}
 	}
 	return false
+}
+
+func (e *Emulator) wakeSleepingFibers() {
+	for _, f := range e.fibers {
+		if f.state == fsSleeping {
+			f.state = fsRunnable
+		}
+	}
 }
 
 func (e *Emulator) parkFiber(f *fiber) {
@@ -191,6 +245,7 @@ func (e *Emulator) runFiberSlice(f *fiber) error {
 		_ = e.be.RegWrite(emu.RegX0, f.arg)
 		_ = e.be.RegWrite(emu.RegLR, sentinel)
 		f.started = true
+		threadTracef("start fiber=%d pc=0x%x sym=%q arg=0x%x\n", f.id, startPC, e.NearestSym(startPC), f.arg)
 	} else {
 		if err := e.be.RestoreContext(f.ctx); err != nil { // can't resume -> drop it
 			_ = f.ctx.Free()
@@ -201,12 +256,14 @@ func (e *Emulator) runFiberSlice(f *fiber) error {
 		_ = f.ctx.Free()
 		f.ctx = nil
 		startPC, _ = e.be.RegRead(emu.RegPC)
+		threadTracef("resume fiber=%d pc=0x%x sym=%q state=%d slices=%d\n", f.id, startPC, e.NearestSym(startPC), f.state, f.slices)
 	}
 
 	if err := e.be.Start(startPC, sentinel); err != nil {
 		if e.cfg.Verbose {
 			fmt.Printf("[sched] fiber %d fault: %v\n", f.id, err)
 		}
+		threadTracef("fault fiber=%d pc=0x%x err=%v\n", f.id, startPC, err)
 		f.state = fsDone // a fault in a worker thread shouldn't kill the process
 		return nil
 	}
@@ -216,6 +273,7 @@ func (e *Emulator) runFiberSlice(f *fiber) error {
 
 	if pc, _ := e.be.RegRead(emu.RegPC); pc == sentinel {
 		f.state = fsDone
+		threadTracef("done fiber=%d slices=%d\n", f.id, f.slices)
 		return nil
 	}
 	// Yielded mid-execution — snapshot so we can resume from exactly here.
@@ -228,9 +286,20 @@ func (e *Emulator) runFiberSlice(f *fiber) error {
 	f.slices++
 	if e.yieldReason == yieldFutexWait {
 		f.state, f.waitAddr = fsWaiting, e.yieldAddr
+		f.sleepRun = 0
+	} else if e.yieldReason == yieldSleep {
+		f.sleepRun++
+		if f.sleepRun >= fiberSleepParkThreshold {
+			f.state = fsParked
+		} else {
+			f.state = fsSleeping
+		}
 	} else {
+		f.sleepRun = 0
 		f.state = fsSleeping // preempt / nanosleep -> eligible again next round
 	}
+	pc, _ := e.be.RegRead(emu.RegPC)
+	threadTracef("yield fiber=%d pc=0x%x sym=%q reason=%d state=%d wait=0x%x slices=%d ops=%d\n", f.id, pc, e.NearestSym(pc), e.yieldReason, f.state, f.waitAddr, f.slices, e.threadOps)
 	return nil
 }
 
@@ -246,35 +315,109 @@ func (e *Emulator) wakeFutex(uaddr uint64) int {
 	return n
 }
 
+func (e *Emulator) traceSchedSyscall(b emu.Backend, label string) {
+	if os.Getenv("GONIDBG_THREAD_TRACE") == "" {
+		return
+	}
+	pc, _ := b.RegRead(emu.RegPC)
+	lr, _ := b.RegRead(emu.RegLR)
+	x0, _ := b.RegRead(emu.RegX0)
+	x1, _ := b.RegRead(emu.RegX1)
+	x2, _ := b.RegRead(emu.RegX2)
+	x3, _ := b.RegRead(emu.RegX3)
+	threadTracef("%s fiber=%d pc=0x%x sym=%q lr=0x%x x0=0x%x x1=0x%x x2=0x%x x3=0x%x\n",
+		label, e.currentFiberID(), pc, e.NearestSym(pc), lr, x0, x1, x2, x3)
+}
+
+func (e *Emulator) currentFiberID() int {
+	if e.curFiber == nil {
+		return 0
+	}
+	return e.curFiber.id
+}
+
 // handleSchedSyscall services the syscalls the scheduler cares about: futex
-// (wake fibers / park the caller) and nanosleep (yield). Returns true if it
-// handled the syscall (so the kernel layer is skipped). futex WAKE is honored on
-// any thread; WAIT/sleep only suspend a fiber (the main thread never blocks).
+// wakes fibers on WAKE and parks only true WAIT callers. Sleep syscalls are
+// traced through the normal kernel layer first; after the kernel writes the
+// return value, afterKernelSyscallYield stops the current fiber at a clean
+// syscall boundary so another fiber/main call can progress.
 func (e *Emulator) handleSchedSyscall(b emu.Backend, num uint64) bool {
 	switch num {
 	case sysNRfutex:
+		args := syscallArgs(b)
 		uaddr, _ := b.RegRead(emu.RegX0)
 		op, _ := b.RegRead(emu.RegX1)
 		switch op & 0x7f {
 		case futexOpWake:
-			_ = b.RegWrite(emu.RegX0, uint64(e.wakeFutex(uaddr)))
-		case futexOpWait:
-			_ = b.RegWrite(emu.RegX0, 0) // resume as if woken
-			if e.curFiber != nil {
-				e.yieldReason, e.yieldAddr = yieldFutexWait, uaddr
+			n := e.wakeFutex(uaddr)
+			_ = b.RegWrite(emu.RegX0, uint64(n))
+			e.traceHandledSyscall(num, args, int64(n))
+			e.traceSchedSyscall(b, fmt.Sprintf("sched futex_wake woke=%d", n))
+			if n > 0 && e.mainYieldThreadSlices() > 0 && e.curFiber == nil {
+				e.mainYield = true
 				_ = b.Stop()
 			}
+			return true
+		case futexOpWait, futexOpWaitBitset:
+			val, _ := b.RegRead(emu.RegX2)
+			if old, ok := readGuestU32(b, uaddr); ok && old != uint32(val) {
+				ret := uint64(0)
+				ret -= uint64(errnoEAGAIN)
+				_ = b.RegWrite(emu.RegX0, ret)
+				e.traceHandledSyscall(num, args, -errnoEAGAIN)
+				e.traceSchedSyscall(b, fmt.Sprintf("sched futex_wait eagain old=0x%x val=0x%x", old, uint32(val)))
+				return true
+			}
+			_ = b.RegWrite(emu.RegX0, 0) // resume as if woken
+			e.traceHandledSyscall(num, args, 0)
+			if e.curFiber != nil {
+				e.yieldReason, e.yieldAddr = yieldFutexWait, uaddr
+				e.traceSchedSyscall(b, "sched futex_wait")
+				_ = b.Stop()
+			}
+			return true
 		default:
 			_ = b.RegWrite(emu.RegX0, 0)
+			e.traceHandledSyscall(num, args, 0)
+			return true
 		}
-		return true
 	case sysNRnanosleep, sysNRclockNanosleep:
-		_ = b.RegWrite(emu.RegX0, 0)
-		if e.curFiber != nil {
-			e.yieldReason = yieldSleep
-			_ = b.Stop()
-		}
-		return true
+		return false
 	}
 	return false
+}
+
+func syscallArgs(b emu.Backend) [6]uint64 {
+	var args [6]uint64
+	for i, r := range []emu.Reg{emu.RegX0, emu.RegX1, emu.RegX2, emu.RegX3, emu.RegX4, emu.RegX5} {
+		args[i], _ = b.RegRead(r)
+	}
+	return args
+}
+
+func (e *Emulator) traceHandledSyscall(num uint64, args [6]uint64, ret int64) {
+	if e == nil || e.kctx == nil {
+		return
+	}
+	e.kctx.TraceSyscall(num, args, ret)
+}
+
+func readGuestU32(b emu.Backend, addr uint64) (uint32, bool) {
+	data, err := b.MemRead(addr, 4)
+	if err != nil || len(data) < 4 {
+		return 0, false
+	}
+	return binary.LittleEndian.Uint32(data), true
+}
+
+func (e *Emulator) afterKernelSyscallYield(b emu.Backend, num uint64) {
+	if e.curFiber == nil {
+		return
+	}
+	switch num {
+	case sysNRnanosleep, sysNRclockNanosleep:
+		e.yieldReason = yieldSleep
+		e.traceSchedSyscall(b, "sched sleep")
+		_ = b.Stop()
+	}
 }

@@ -1,8 +1,11 @@
 package emulator
 
 import (
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/sisi0318/gonidbg/internal/emu"
 )
@@ -35,23 +38,46 @@ const (
 // the real bionic exports during symbol resolution. Add more here as the .so
 // exercises libc internals (e.g. __system_property_get, pthread_once, ...).
 func registerHostFns(e *Emulator) {
-	// AT_RANDOM target: 16 bytes used by stack-guard / canary setup.
-	e.atRandom = e.Alloc(16, emu.ProtRead|emu.ProtWrite)
-	_ = e.be.MemWrite(e.atRandom, []byte("gonidbg-randseed"))
-	platform := e.WriteCStringAlloc("aarch64")
-	execfn := e.WriteCStringAlloc("/system/bin/app_process64")
+	const (
+		kqAuxvPage   = 0x7fc1520000
+		kqAuxvSize   = 0x30000
+		kqAtRandom   = 0x7fc15207d8
+		kqAtPlatform = 0x7fc15207f8
+		kqAtExecfn   = 0x7fc1521fe9
+	)
+	// KQ/unidbg places AT_RANDOM/AT_PLATFORM/AT_EXECFN payloads on its
+	// Android stack, not in the mmap allocator. Some native probes compare the
+	// pointer shape as well as the pointed-to bytes, so keep these auxv payloads
+	// in the same high stack-ish range KQ reports.
+	if err := e.mem.Map(kqAuxvPage, kqAuxvSize, emu.ProtRead|emu.ProtWrite, "[auxv-stack]"); err == nil {
+		_ = e.be.MemMap(kqAuxvPage, kqAuxvSize, emu.ProtRead|emu.ProtWrite)
+		e.atRandom = kqAtRandom
+		_ = e.be.MemWrite(e.atRandom, []byte("gonidbg-randseed"))
+		_ = e.WriteCString(kqAtPlatform, "aarch64")
+		_ = e.WriteCString(kqAtExecfn, "/system/bin/app_process64")
+	} else {
+		// Fall back to the allocator if a future layout reserves this range.
+		e.atRandom = e.Alloc(16, emu.ProtRead|emu.ProtWrite)
+		_ = e.be.MemWrite(e.atRandom, []byte("gonidbg-randseed"))
+	}
+	platform := uint64(kqAtPlatform)
+	execfn := uint64(kqAtExecfn)
+	if e.atRandom != kqAtRandom {
+		platform = e.WriteCStringAlloc("aarch64")
+		execfn = e.WriteCStringAlloc("/system/bin/app_process64")
+	}
 	uid := uint64(10000)
 	if e.cfg.UID > 0 {
 		uid = uint64(uint32(e.cfg.UID))
 	}
 	const (
-		kqLR         = 0x55f3da8040
-		kqVDSO       = 0x7ac782d000
-		kqMMapBase   = 0x7ac782e000
-		kqHWCAP      = 1155071
-		kqPHENT      = 56
-		kqPHNUM      = 10
-		kqClockTick  = 100
+		kqLR        = 0x800000000
+		kqVDSO      = 0x06000000
+		kqMMapBase  = 0x20000000
+		kqHWCAP     = 1155071
+		kqPHENT     = 56
+		kqPHNUM     = 10
+		kqClockTick = 100
 	)
 	auxvEntries := [][2]uint64{
 		{atSYSINFOEHDR, kqVDSO},
@@ -78,6 +104,7 @@ func registerHostFns(e *Emulator) {
 		e.auxv[entry[0]] = entry[1]
 	}
 	e.fs.SetAuxv(auxvEntries)
+	e.dumpAuxvIfRequested(auxvEntries)
 
 	e.hostByName["getauxval"] = hostGetauxval
 	e.hostByName["__errno"] = hostErrno
@@ -133,9 +160,13 @@ func hostPthreadCreate(e *Emulator, b emu.Backend) {
 		fmt.Printf("[pthread_create] fiber %d routine=0x%x (%s) arg=0x%x\n", f.id, routine, e.NearestSym(routine), arg)
 	}
 	if thr != 0 {
-		_ = putU64(b, thr, uint64(0x7300|f.id)) // fake pthread_t (distinct per fiber)
+		_ = putU64(b, thr, uint64(f.tid))
 	}
 	_ = b.RegWrite(emu.RegX0, 0)
+	if e.mainYieldThreadSlices() > 0 && e.curFiber == nil {
+		e.mainYield = true
+		_ = b.Stop()
+	}
 }
 
 func hostRet0(e *Emulator, b emu.Backend) { _ = b.RegWrite(emu.RegX0, 0) }
@@ -151,11 +182,26 @@ func hostGetauxval(e *Emulator, b emu.Backend) {
 	if e.auxv != nil {
 		v = e.auxv[t]
 	}
-	if path := os.Getenv("GONIDBG_AUXV_TRACE"); path != "" {
-		if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
-			_, _ = fmt.Fprintf(f, "getauxval type=%d value=0x%x\n", t, v)
-			_ = f.Close()
-		}
-	}
 	_ = b.RegWrite(emu.RegX0, v)
+}
+
+func (e *Emulator) dumpAuxvIfRequested(entries [][2]uint64) {
+	path := strings.TrimSpace(os.Getenv("GONIDBG_AUXV_TRACE"))
+	if path == "" {
+		return
+	}
+	auxv := make([]byte, 0, (len(entries)+1)*16)
+	for _, entry := range entries {
+		var pair [16]byte
+		binary.LittleEndian.PutUint64(pair[0:8], entry[0])
+		binary.LittleEndian.PutUint64(pair[8:16], entry[1])
+		auxv = append(auxv, pair[:]...)
+	}
+	auxv = append(auxv, make([]byte, 16)...)
+	random, _ := e.be.MemRead(e.atRandom, 16)
+	out := fmt.Sprintf("auxv=%s\nat_random_ptr=0x%x\nat_random_16=%s\n",
+		hex.EncodeToString(auxv), e.atRandom, hex.EncodeToString(random))
+	if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "[auxv-dump] write %s: %v\n", path, err)
+	}
 }

@@ -16,12 +16,10 @@ import (
 )
 
 func TestManagerSessionSignMatchesBaselineShape(t *testing.T) {
-	if os.Getenv("GONIDBG_UNICORN") == "" {
-		t.Skip("GONIDBG_UNICORN is required for unicorn integration test")
-	}
+	skipIfUnicornUnavailable(t)
 
 	repoRoot := filepath.Clean(filepath.Join("..", "..", ".."))
-	cfg, err := config.Load(filepath.Join(repoRoot, "KQUnidbg", "qsign", "config.json"))
+	cfg, err := config.Load(filepath.Join(repoRoot, "qsign", "config.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,12 +65,10 @@ func TestManagerSessionSignMatchesBaselineShape(t *testing.T) {
 }
 
 func TestManagerSessionOptionalWrappersReturnBytes(t *testing.T) {
-	if os.Getenv("GONIDBG_UNICORN") == "" {
-		t.Skip("GONIDBG_UNICORN is required for unicorn integration test")
-	}
+	skipIfUnicornUnavailable(t)
 
 	repoRoot := filepath.Clean(filepath.Join("..", "..", ".."))
-	cfg, err := config.Load(filepath.Join(repoRoot, "KQUnidbg", "qsign", "config.json"))
+	cfg, err := config.Load(filepath.Join(repoRoot, "qsign", "config.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +139,36 @@ func TestManagerSessionOptionalWrappersReturnBytes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func skipIfUnicornUnavailable(t *testing.T) {
+	t.Helper()
+	if os.Getenv("GONIDBG_UNICORN") != "" || firstExistingPath(
+		"/opt/homebrew/lib/libunicorn.2.dylib",
+		"/opt/homebrew/lib/libunicorn.dylib",
+		"/usr/local/lib/libunicorn.2.dylib",
+		"/usr/local/lib/libunicorn.dylib",
+		"/opt/homebrew/Cellar/unicorn/2.1.4/lib/libunicorn.2.dylib",
+		"/opt/homebrew/Cellar/unicorn/2.1.4/lib/libunicorn.dylib",
+	) != "" {
+		return
+	}
+	matches, _ := filepath.Glob("/opt/homebrew/Cellar/unicorn/*/lib/libunicorn*.dylib")
+	if len(matches) == 0 {
+		matches, _ = filepath.Glob("/usr/local/Cellar/unicorn/*/lib/libunicorn*.dylib")
+	}
+	if len(matches) == 0 {
+		t.Skip("libunicorn is required for unicorn integration test")
+	}
+}
+
+func firstExistingPath(paths ...string) string {
+	for _, path := range paths {
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+	}
+	return ""
 }
 
 type baselineFile struct {

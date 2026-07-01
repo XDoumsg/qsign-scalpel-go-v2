@@ -74,7 +74,7 @@ func TestDetectMemcpyBitValMatchesKotlinHexField(t *testing.T) {
 	}
 }
 
-func TestDetectMemcpyNormalizesBaseFileSystemMkdirBit(t *testing.T) {
+func TestDetectMemcpyKeepsBaseFileSystemMkdirRawBit(t *testing.T) {
 	data := make([]byte, 64)
 	data[0] = 0x06
 	copy(data[5:19], []byte{0x01, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00, 0x05, 0x06, 0x00, 0x00, 0x00})
@@ -89,15 +89,15 @@ func TestDetectMemcpyNormalizesBaseFileSystemMkdirBit(t *testing.T) {
 	if detection == nil {
 		t.Fatal("expected memcpy detection")
 	}
-	if detection.MaskVal != "01180000000000ff000502000000" {
+	if detection.MaskVal != "01180000000000ff000506000000" {
 		t.Fatalf("maskVal = %q", detection.MaskVal)
 	}
-	if detection.BitVal != "01180000000000ff000502000000" {
+	if detection.BitVal != "01180000000000ff000506000000" {
 		t.Fatalf("bitVal = %q", detection.BitVal)
 	}
 }
 
-func TestDetectMemcpyNormalizesKnownEmulatorLoaderBits(t *testing.T) {
+func TestDetectMemcpyReturnsRawNativeBytes(t *testing.T) {
 	data := make([]byte, 64)
 	data[0] = 0xac
 	copy(data[15:29], []byte{0x01, 0x18, 0x00, 0x00, 0x01, 0x00, 0x00, 0x2f, 0x00, 0x05, 0x02, 0x00, 0x10, 0x00})
@@ -112,7 +112,7 @@ func TestDetectMemcpyNormalizesKnownEmulatorLoaderBits(t *testing.T) {
 	if detection == nil {
 		t.Fatal("expected memcpy detection")
 	}
-	if detection.MaskVal != "01180000000000ff000502000000" {
+	if detection.MaskVal != "011800000100002f000502001000" {
 		t.Fatalf("maskVal = %q", detection.MaskVal)
 	}
 	if detection.BitVal != detection.MaskVal {
@@ -120,7 +120,7 @@ func TestDetectMemcpyNormalizesKnownEmulatorLoaderBits(t *testing.T) {
 	}
 }
 
-func TestDetectMemcpyKeepsQSign9155LowLoaderBitUnnormalized(t *testing.T) {
+func TestDetectMemcpyKeepsQSign9155RawLowBit(t *testing.T) {
 	data := make([]byte, 64)
 	data[0] = 0x99
 	copy(data[14:28], []byte{0x01, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbe, 0x00, 0x05, 0x02, 0x00, 0x00, 0x00})
@@ -135,7 +135,7 @@ func TestDetectMemcpyKeepsQSign9155LowLoaderBitUnnormalized(t *testing.T) {
 	if detection == nil {
 		t.Fatal("expected memcpy detection")
 	}
-	if detection.MaskVal != "011d0000000000fe000502000000" {
+	if detection.MaskVal != "011d0000000000be000502000000" {
 		t.Fatalf("maskVal = %q", detection.MaskVal)
 	}
 }

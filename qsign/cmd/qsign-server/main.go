@@ -19,7 +19,7 @@ import (
 )
 
 func main() {
-	defaultConfig := filepath.Join("..", "KQUnidbg", "qsign", "config.json")
+	defaultConfig := filepath.Join("..", "qsign", "config.json")
 	configPath := flag.String("config", defaultConfig, "path to qsign config.json")
 	repoRoot := flag.String("repo-root", "..", "repository root used to resolve qsign library paths")
 	addr := flag.String("addr", "", "listen address, default config server host:port")
@@ -39,6 +39,8 @@ func main() {
 		Epoch:      controls.Epoch,
 		RandomSeed: controls.RandomSeed,
 		UID:        profile.RuntimeUID(controls.Epoch, controls.UID),
+		PID:        controls.PID,
+		PPID:       controls.PPID,
 	})
 	if err != nil {
 		log.Fatalf("create manager: %v", err)
@@ -48,6 +50,8 @@ func main() {
 	server := api.New(func(ctx context.Context, envData env.Data, version string) (api.Session, error) {
 		return manager.Fetch(ctx, envData, version)
 	})
+	server.Sessions = manager
+	server.Config = cfg
 	server.APIKey = cfg.Key
 
 	listenAddr := strings.TrimSpace(*addr)

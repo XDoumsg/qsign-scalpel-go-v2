@@ -19,6 +19,7 @@ type VFS struct {
 	assetRoot string                            // host dir holding android/sdk23/...
 	synth     map[string]func() ([]byte, error) // guest path -> generator
 	pid       int
+	ppid      int
 	procName  string // emulated process name (/proc/self/cmdline, status)
 	readDir   func(guest string) ([]DirEntry, bool, error)
 	// fallback is consulted after synth + asset mappings miss. (content, true,
@@ -72,11 +73,14 @@ func (v *VFS) IsDir(guest string) bool {
 // New roots the VFS at the extracted asset directory (the parent of
 // "android/sdk23"). sdk level 23, ARM64 => lib64. procName is the emulated
 // process name reported via /proc/self/*; empty falls back to a default.
-func New(assetRoot string, pid int, procName string) *VFS {
+func New(assetRoot string, pid int, ppid int, procName string) *VFS {
 	if procName == "" {
 		procName = "com.gonidbg.app"
 	}
-	v := &VFS{assetRoot: assetRoot, pid: pid, procName: procName, synth: map[string]func() ([]byte, error){}}
+	if ppid <= 0 {
+		ppid = 2032
+	}
+	v := &VFS{assetRoot: assetRoot, pid: pid, ppid: ppid, procName: procName, synth: map[string]func() ([]byte, error){}}
 	v.registerSynthetic()
 	return v
 }
@@ -157,7 +161,7 @@ func (v *VFS) registerSynthetic() {
 		if len(comm) > 15 {
 			comm = comm[len(comm)-15:]
 		}
-		return []byte(fmt.Sprintf("Name:\t%s\nPid:\t%d\nPPid:\t1\nTracerPid:\t0\nUid:\t10000\t10000\t10000\t10000\n", comm, v.pid)), nil
+		return []byte(fmt.Sprintf("Name:\t%s\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\nUid:\t10000\t10000\t10000\t10000\n", comm, v.pid, v.ppid)), nil
 	}
 	// /proc/self/maps is filled by the loader once modules are mapped; a stub
 	// keeps early reads from failing.

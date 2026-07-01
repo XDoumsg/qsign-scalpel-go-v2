@@ -17,7 +17,7 @@ import (
 
 func TestLibraryPathUsesCommonFiles(t *testing.T) {
 	got := LibraryPath("/repo", &config.Config{CommonFiles: "library/common"})
-	want := filepath.Join("/repo", "KQUnidbg", "qsign", "library", "common", "libpow.so")
+	want := filepath.Join("/repo", "qsign", "library", "common", "libpow.so")
 	if got != want {
 		t.Fatalf("path = %q, want %q", got, want)
 	}

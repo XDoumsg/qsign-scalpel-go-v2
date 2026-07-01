@@ -34,6 +34,30 @@ func TestDeterministicRandomSeed(t *testing.T) {
 	}
 }
 
+func TestRandomBytesUsesCryptoRandomWithoutSeed(t *testing.T) {
+	first, firstPinned := randomBytes(32, "", 0)
+	second, secondPinned := randomBytes(32, "", 0)
+
+	if firstPinned || secondPinned {
+		t.Fatal("expected empty seed to use unpinned random bytes")
+	}
+	if string(first) == string(second) {
+		t.Fatal("expected unseeded random bytes to vary")
+	}
+}
+
+func TestRandomBytesCanBePinnedWithSeed(t *testing.T) {
+	first, firstPinned := randomBytes(32, "seed-a", 0)
+	second, secondPinned := randomBytes(32, "seed-a", 0)
+
+	if !firstPinned || !secondPinned {
+		t.Fatal("expected explicit seed to pin random bytes")
+	}
+	if string(first) != string(second) {
+		t.Fatal("expected same seed and offset to be stable")
+	}
+}
+
 func TestFileResolverTracksRandomRead(t *testing.T) {
 	var reads []RandomRead
 	resolver := FileResolver(FileResolverOptions{Env: envDataForTest(), RandomSeed: "seed-a"}, func(read RandomRead) {
@@ -52,7 +76,7 @@ func TestFileResolverTracksRandomRead(t *testing.T) {
 	if len(reads) != 1 {
 		t.Fatalf("random reads = %d", len(reads))
 	}
-	if reads[0].Path != "/dev/urandom" || reads[0].Seed != "seed-a" || reads[0].Size != 8192 {
+	if reads[0].Path != "/dev/urandom" || reads[0].Seed != "seed-a" || !reads[0].Pinned || reads[0].Size != 8192 {
 		t.Fatalf("unexpected random read: %+v", reads[0])
 	}
 	if reads[0].Offset != 0 {
@@ -60,6 +84,30 @@ func TestFileResolverTracksRandomRead(t *testing.T) {
 	}
 	if reads[0].SHA256 == "" || reads[0].Prefix == "" {
 		t.Fatalf("expected random read digest and prefix: %+v", reads[0])
+	}
+}
+
+func TestFileResolverUsesUnpinnedUrandomByDefault(t *testing.T) {
+	var reads []RandomRead
+	resolver := FileResolver(FileResolverOptions{Env: envDataForTest()}, func(read RandomRead) {
+		reads = append(reads, read)
+	})
+	first, ok, err := resolver("/dev/urandom")
+	if err != nil || !ok {
+		t.Fatalf("first /dev/urandom ok=%v err=%v", ok, err)
+	}
+	second, ok, err := resolver("/dev/urandom")
+	if err != nil || !ok {
+		t.Fatalf("second /dev/urandom ok=%v err=%v", ok, err)
+	}
+	if string(first[:32]) == string(second[:32]) {
+		t.Fatal("expected default /dev/urandom reads to vary")
+	}
+	if len(reads) != 2 {
+		t.Fatalf("random reads = %d", len(reads))
+	}
+	if reads[0].Seed != "" || reads[0].Pinned || reads[1].Pinned {
+		t.Fatalf("expected unpinned random reads: %+v", reads)
 	}
 }
 
@@ -178,7 +226,7 @@ func TestFileResolverRandomReadsAdvance(t *testing.T) {
 func TestFileResolverMigratedKotlinContentPaths(t *testing.T) {
 	resolver := FileResolver(FileResolverOptions{Env: envDataForTest()}, nil)
 	cases := map[string]string{
-		"/proc/sys/kernel/random/boot_id": "00000000-0000-4000-8000-000000000000",
+		"/proc/sys/kernel/random/boot_id": "64c3a6bf-137c-4736-aaf0-c9686ab91c3f",
 		"/proc/self/attr/prev":            "u:r:untrusted_app_30:s0:c15,c257,c512,c768",
 		"/proc/self/status":               "Uid:\t10281\t10281\t10281\t10281",
 		"/proc/stat":                      "btime 1686854207",
@@ -389,7 +437,7 @@ func TestDirResolverNativeLibraryDirMatchesKotlinFileResolver(t *testing.T) {
 	}
 
 	wantFiles := map[string]bool{
-		"libfekit.so":   false,
+		"libfekit.so":  false,
 		"libwtecdh.so": false,
 		"libQSec.so":   false,
 	}
@@ -410,8 +458,8 @@ func TestDirResolverNativeLibraryDirMatchesKotlinFileResolver(t *testing.T) {
 
 func TestFileResolverRealFileMappings(t *testing.T) {
 	root := t.TempDir()
-	common := filepath.Join(root, "KQUnidbg", "qsign", "common")
-	versionDir := filepath.Join(root, "KQUnidbg", "qsign", "library", "9.1.16")
+	common := filepath.Join(root, "qsign", "library", "common")
+	versionDir := filepath.Join(root, "qsign", "library", "9.1.16")
 	if err := os.MkdirAll(common, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +478,7 @@ func TestFileResolverRealFileMappings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cfg := &config.Config{CommonFiles: "common"}
+	cfg := &config.Config{CommonFiles: "library/common"}
 	protocol := config.Protocol{Path: "library/9.1.16", PackageName: "com.tencent.mobileqq"}
 	resolver := FileResolver(FileResolverOptions{Env: env.Data{Protocol: protocol}, RepoRoot: root, Config: cfg, Protocol: protocol}, nil)
 	cases := map[string]string{
@@ -454,11 +502,11 @@ func TestFileResolverRealFileMappings(t *testing.T) {
 
 func TestFileResolverMissingAPKMatchesKotlinENOENT(t *testing.T) {
 	root := t.TempDir()
-	common := filepath.Join(root, "KQUnidbg", "qsign", "common")
+	common := filepath.Join(root, "qsign", "library", "common")
 	if err := os.MkdirAll(common, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{CommonFiles: "common"}
+	cfg := &config.Config{CommonFiles: "library/common"}
 	protocol := config.Protocol{Path: "library/9.1.16", PackageName: "com.tencent.mobileqq"}
 	resolver := FileResolver(FileResolverOptions{Env: env.Data{Protocol: protocol}, RepoRoot: root, Config: cfg, Protocol: protocol}, nil)
 	_, ok, err := resolver("/data/app/~~vbcRLwPxS0GyVfqT-nCYrQ==/com.tencent.mobileqq-xJKJPVp9lorkCgR_w5zhyA==/base.apk")
@@ -478,7 +526,7 @@ func TestFileResolverUnknownAppPathFallsThroughLikeKotlin(t *testing.T) {
 
 func TestFileResolverAPKMappingUsesDefaultCommonFilesWithoutConfig(t *testing.T) {
 	root := t.TempDir()
-	common := filepath.Join(root, "KQUnidbg", "qsign", "library", "common")
+	common := filepath.Join(root, "qsign", "library", "common")
 	if err := os.MkdirAll(common, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -494,7 +542,7 @@ func TestFileResolverAPKMappingUsesDefaultCommonFilesWithoutConfig(t *testing.T)
 
 func TestFileResolverFekitMappingUsesCoreLibraryPathWithoutConfig(t *testing.T) {
 	root := t.TempDir()
-	core := filepath.Join(root, "KQUnidbg", "qsign", "library", "9.1.16")
+	core := filepath.Join(root, "qsign", "library", "9.1.16")
 	if err := os.MkdirAll(core, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -511,7 +559,7 @@ func TestFileResolverFekitMappingUsesCoreLibraryPathWithoutConfig(t *testing.T) 
 
 func TestFileResolverKotlinMapsFixture(t *testing.T) {
 	root := t.TempDir()
-	mapsDir := filepath.Join(root, "KQUnidbg", "qsign", "src", "main", "kotlin", "org", "open", "kqunidbg", "unidbg", "env", "files")
+	mapsDir := filepath.Join(root, "qsign", "internal", "runtime", "testdata")
 	if err := os.MkdirAll(mapsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -8,14 +8,19 @@ import (
 )
 
 type Config struct {
-	Server       ServerConfig `json:"server"`
-	Key          string       `json:"key"`
-	Unidbg       UnidbgConfig `json:"unidbg"`
-	CommonFiles  string       `json:"common_files"`
-	InitVersion  string       `json:"init_version"`
-	Protocols    []Protocol   `json:"protocols"`
-	ShareToken   bool         `json:"share_token"`
-	AutoRegister bool         `json:"auto_register"`
+	Server                          ServerConfig `json:"server"`
+	Key                             string       `json:"key"`
+	Unidbg                          UnidbgConfig `json:"unidbg"`
+	CommonFiles                     string       `json:"common_files"`
+	InitVersion                     string       `json:"init_version"`
+	Protocols                       []Protocol   `json:"protocols"`
+	ShareToken                      bool         `json:"share_token"`
+	AutoRegister                    bool         `json:"auto_register"`
+	MaxSessionCount                 int          `json:"max_session_count"`
+	SessionMaxAgeSeconds            int          `json:"session_max_age_seconds"`
+	SessionIdleTimeoutSeconds       int          `json:"session_idle_timeout_seconds"`
+	SessionRotationConcurrencyLimit int          `json:"session_rotation_concurrency_limit"`
+	SignConcurrencyLimit            int          `json:"sign_concurrency_limit"`
 }
 
 type ServerConfig struct {

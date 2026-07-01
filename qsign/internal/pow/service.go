@@ -99,7 +99,7 @@ func LibraryPath(repoRoot string, cfg *config.Config) string {
 	if cfg != nil && cfg.CommonFiles != "" {
 		commonFiles = cfg.CommonFiles
 	}
-	return filepath.Join(repoRoot, "KQUnidbg", "qsign", commonFiles, "libpow.so")
+	return filepath.Join(repoRoot, "qsign", commonFiles, "libpow.so")
 }
 
 func (s *Service) AvailableSymbols() []string {

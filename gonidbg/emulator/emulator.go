@@ -49,6 +49,8 @@ type Config struct {
 	ProcessName string
 	// Pid reported to the guest (getpid/gettid/...). 0 = a default.
 	Pid int
+	// PPid reported to the guest (getppid, /proc/self/status). 0 = a default.
+	PPid int
 	// RandomSeed / UID / ResolveRandomDevices / Trace / DirResolver are legacy
 	// compatibility knobs used by the qsign runtime layer.
 	RandomSeed           string
@@ -76,9 +78,14 @@ type Config struct {
 	// RandomizeLoadBase mirrors KQUnidbg's AndroidElfLoader load_base offset.
 	RandomizeLoadBase bool
 	LoadBaseSeed      int64
+	// MainYieldThreadSlices controls how many queued guest fiber slices run when
+	// the main thread yields after pthread/futex activity. 0 = default.
+	MainYieldThreadSlices int
 }
 
-const defaultPid = 28859
+const defaultPid = 20019
+const defaultPPid = 2032
+const defaultMainYieldThreadSlices = 5
 
 // Memory layout (guest), kept clear of each other and of the mmap arena.
 const (
@@ -153,6 +160,7 @@ type Emulator struct {
 	threadOps   int    // syscalls serviced in the current slice
 	yieldReason int    // why the current slice stopped (yield*)
 	yieldAddr   uint64 // futex uaddr the fiber parked on
+	mainYield   bool   // top-level CallFunc should pause and run fibers
 	loadRand    *rand.Rand
 }
 
@@ -233,7 +241,7 @@ func New(cfg Config) (*Emulator, error) {
 		be:          be,
 		mem:         memory.NewSpace(),
 		vm:          dvm.NewVM(),
-		fs:          vfs.New(cfg.AssetRoot, pid, cfg.ProcessName),
+		fs:          vfs.New(cfg.AssetRoot, pid, cfg.PPid, cfg.ProcessName),
 		syms:        map[string]uint64{},
 		nextBase:    moduleBase,
 		nextStub:    stubBase,
@@ -290,7 +298,19 @@ func New(cfg Config) (*Emulator, error) {
 	}
 	registerHostFns(e) // libc functions we implement in Go (need no libc init)
 	e.errno = e.Alloc(4, emu.ProtRead|emu.ProtWrite)
-	e.kctx = &kernel.Context{B: be, Mem: e.mem, VFS: e.fs, Pid: pid, Verbose: cfg.Verbose, Epoch: cfg.Epoch, ErrnoAddr: e.errno, UID: cfg.UID}
+	ppid := cfg.PPid
+	if ppid <= 0 {
+		ppid = defaultPPid
+	}
+	e.kctx = &kernel.Context{B: be, Mem: e.mem, VFS: e.fs, Pid: pid, PPid: ppid, Verbose: cfg.Verbose, Epoch: cfg.Epoch, ErrnoAddr: e.errno, UID: cfg.UID}
+	e.kctx.CurrentTID = e.currentThreadID
+	e.kctx.TraceContext = func(pc, lr uint64) string {
+		thread := "main"
+		if e.curFiber != nil {
+			thread = fmt.Sprintf("fiber%d", e.curFiber.id)
+		}
+		return fmt.Sprintf(" thread=%s tid=%d pcsym=%q lrsym=%q", thread, e.currentThreadID(), e.NearestSym(pc), e.NearestSym(lr))
+	}
 
 	// Reserve fixed regions.
 	if err := be.MemMap(stubBase, stubSize, emu.ProtAll); err != nil {
@@ -339,6 +359,13 @@ func New(cfg Config) (*Emulator, error) {
 		return nil, err
 	}
 	return e, nil
+}
+
+func (e *Emulator) mainYieldThreadSlices() int {
+	if e == nil || e.cfg.MainYieldThreadSlices <= 0 {
+		return defaultMainYieldThreadSlices
+	}
+	return e.cfg.MainYieldThreadSlices
 }
 
 // boot maps bionic, then (if configured) loads + initializes the main library.
@@ -441,13 +468,16 @@ func (e *Emulator) makeStub(name string) uint64 {
 	return a
 }
 
-// SetupJNI builds a minimal JavaVM + JNIEnv in guest memory: both are pointers
-// to function tables filled with svc stubs, so any vm->/env-> call traps to Go.
-// GetEnv is special-cased to hand back the JNIEnv. Sets e.javaVM.
+// SetupJNI builds a minimal JavaVM + JNIEnv in guest memory. Unused function
+// table slots stay zero, matching ART/unidbg behavior that QSec probes.
+// Implemented slots point at svc stubs and trap back to Go.
 func (e *Emulator) SetupJNI() uint64 {
 	const envSlots = 256 // > 232 JNINativeInterface entries
 	envTable := e.Alloc(envSlots*8, emu.ProtRead|emu.ProtWrite)
-	for i := 0; i < envSlots; i++ {
+	for _, i := range supportedJNISlots() {
+		if i < 0 || i >= envSlots {
+			continue
+		}
 		stub := e.makeStub(fmt.Sprintf("JNIEnv[%d]", i))
 		e.jniDispatch[stub] = i // dispatched in onInterrupt -> handleJNI
 		_ = putU64(e.be, envTable+uint64(i)*8, stub)
@@ -458,9 +488,6 @@ func (e *Emulator) SetupJNI() uint64 {
 
 	const vmSlots = 16 // JNIInvokeInterface
 	vmTable := e.Alloc(vmSlots*8, emu.ProtRead|emu.ProtWrite)
-	for i := 0; i < vmSlots; i++ {
-		_ = putU64(e.be, vmTable+uint64(i)*8, e.makeStub(fmt.Sprintf("JavaVM[%d]", i)))
-	}
 	e.getEnvStub = e.makeStub("JavaVM!GetEnv")
 	_ = putU64(e.be, vmTable+6*8, e.getEnvStub) // GetEnv
 	_ = putU64(e.be, vmTable+4*8, e.getEnvStub) // AttachCurrentThread (also yields env)
@@ -522,16 +549,20 @@ func (e *Emulator) onInterrupt(b emu.Backend, intno uint32) {
 	}
 	// Scheduler hooks (futex / nanosleep) drive cooperative switching — futex
 	// WAKE wakes parked fibers regardless of caller; WAIT/sleep yield a fiber.
-	if num, _ := b.RegRead(emu.RegX8); e.handleSchedSyscall(b, num) {
+	num, _ := b.RegRead(emu.RegX8)
+	if e.handleSchedSyscall(b, num) {
 		return
 	}
 	e.scCount++
 	if e.scCount > 200000 {
-		fmt.Println("[guard] runaway syscalls — stopping emulation")
+		if e.cfg.Verbose {
+			fmt.Println("[guard] runaway syscalls - stopping emulation")
+		}
 		_ = b.Stop()
 		return
 	}
 	e.kctx.Dispatch()
+	e.afterKernelSyscallYield(b, num)
 	// Preempt the running fiber after a serviced syscall (a clean instruction
 	// boundary, so its full context snapshots correctly) when its slice is spent.
 	if e.threadCap > 0 {
@@ -559,8 +590,20 @@ func (e *Emulator) CallFunc(addr uint64, args ...uint64) (uint64, error) {
 		return 0, err
 	}
 	e.scCount = 0
-	if err := e.be.Start(addr, sentinel); err != nil {
-		return 0, fmt.Errorf("emu_start @0x%x: %w", addr, err)
+	start := addr
+	for {
+		e.mainYield = false
+		if err := e.be.Start(start, sentinel); err != nil {
+			return 0, fmt.Errorf("emu_start @0x%x: %w", start, err)
+		}
+		pc, _ := e.be.RegRead(emu.RegPC)
+		if pc == sentinel || !e.mainYield {
+			break
+		}
+		if _, err := e.RunThreadSlices(e.mainYieldThreadSlices()); err != nil {
+			return 0, err
+		}
+		start = pc
 	}
 	return e.be.RegRead(emu.RegX0)
 }

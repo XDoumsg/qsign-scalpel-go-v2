@@ -11,6 +11,7 @@ package kernel
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -56,6 +57,7 @@ const (
 	SYS_set_robust_list   = 99
 	SYS_nanosleep         = 101
 	SYS_clock_gettime     = 113
+	SYS_clockNanosleep    = 115
 	SYS_gettimeofday      = 169
 	SYS_sched_yield       = 124
 	SYS_sched_getaffinity = 123
@@ -83,8 +85,9 @@ const (
 	SYS_getrandom         = 278
 	SYS_statx             = 291
 	// sockets (bionic on android routes these as real syscalls)
-	SYS_socket  = 198
-	SYS_connect = 203
+	SYS_socket      = 198
+	SYS_connect     = 203
+	SYS_sigaltstack = 132
 )
 
 // errno values (negated on return per Linux convention).
@@ -104,6 +107,7 @@ type Context struct {
 	Mem     *memory.Space
 	VFS     *vfs.VFS
 	Pid     int
+	PPid    int
 	Verbose bool
 	// Epoch, if non-zero, pins gettimeofday/clock_gettime to this fixed Unix time
 	// (seconds) instead of the host clock — for deterministic, reproducible runs
@@ -112,15 +116,26 @@ type Context struct {
 	// ErrnoAddr points at the guest TLS errno cell returned by __errno().
 	ErrnoAddr uint64
 	UID       int32
+	// TraceContext, when set by the emulator layer, annotates syscall traces
+	// with scheduler/thread metadata. It is trace-only and must not affect guest
+	// syscall semantics.
+	TraceContext func(pc, lr uint64) string
+	CurrentTID   func() int
 
-	brkCur   uint64 // current program break (0 = uninitialized)
-	Exited   bool   // guest called exit/exit_group
-	ExitCode int
+	brkCur    uint64 // current program break (0 = uninitialized)
+	Exited    bool   // guest called exit/exit_group
+	ExitCode  int
+	timeStart time.Time
 
 	files  map[int32]*openFile
 	nextFd int32
 	wfiles map[string][]byte // writable in-memory FS overlay (e.g. /mssdk/ml/*)
 	dirs   map[string]bool   // directories created via mkdirat
+	// Some bionic remove()/rename probes in libfekit expect a failed rename of
+	// the same transient name to leave a stat-visible placeholder, matching KQ's
+	// AndroidFileIO behavior for this path.
+	renameProbePtr  uint64
+	renameProbePath string
 }
 
 type openFile struct {
@@ -162,6 +177,22 @@ func (c *Context) uid() int64 {
 	return 10000
 }
 
+func (c *Context) tid() int64 {
+	if c.CurrentTID != nil {
+		if tid := c.CurrentTID(); tid > 0 {
+			return int64(tid)
+		}
+	}
+	return int64(c.Pid)
+}
+
+func (c *Context) ppid() int64 {
+	if c.PPid > 0 {
+		return int64(c.PPid)
+	}
+	return 2032
+}
+
 // Handler implements one syscall. args are x0..x5. Return value goes to x0
 // (negative = -errno).
 type Handler func(c *Context, args [6]uint64) int64
@@ -171,12 +202,12 @@ type Handler func(c *Context, args [6]uint64) int64
 // bringing a new .so up.
 var table = map[uint64]Handler{
 	SYS_getpid:          func(c *Context, _ [6]uint64) int64 { return int64(c.Pid) },
-	SYS_getppid:         func(c *Context, _ [6]uint64) int64 { return 72 },
-	SYS_gettid:          func(c *Context, _ [6]uint64) int64 { return int64(c.Pid) },
+	SYS_getppid:         func(c *Context, _ [6]uint64) int64 { return c.ppid() },
+	SYS_gettid:          func(c *Context, _ [6]uint64) int64 { return c.tid() },
 	SYS_getuid:          func(c *Context, _ [6]uint64) int64 { return c.uid() },
 	SYS_geteuid:         func(c *Context, _ [6]uint64) int64 { return c.uid() },
 	SYS_sched_yield:     func(c *Context, _ [6]uint64) int64 { return 0 },
-	SYS_set_tid_address: func(c *Context, _ [6]uint64) int64 { return int64(c.Pid) },
+	SYS_set_tid_address: func(c *Context, _ [6]uint64) int64 { return c.tid() },
 	SYS_set_robust_list: func(c *Context, _ [6]uint64) int64 { return 0 },
 	SYS_rt_sigaction:    func(c *Context, _ [6]uint64) int64 { return 0 },
 	SYS_rt_sigprocmask:  func(c *Context, _ [6]uint64) int64 { return 0 },
@@ -216,6 +247,11 @@ var table = map[uint64]Handler{
 	SYS_ioctl:             sysIoctl,
 	SYS_statx:             sysStatx,
 	SYS_sched_getaffinity: sysSchedGetaffinity,
+	SYS_socket:            sysSocket,
+	SYS_connect:           sysConnect,
+	SYS_nanosleep:         sysNanosleep,
+	SYS_clockNanosleep:    sysNanosleep,
+	SYS_sigaltstack:       func(c *Context, _ [6]uint64) int64 { return 0 },
 }
 
 // Names is the reverse map for tracing.
@@ -236,13 +272,17 @@ var Names = map[uint64]string{
 	SYS_prlimit64: "prlimit64", SYS_getrandom: "getrandom", SYS_statx: "statx",
 	SYS_socket: "socket", SYS_connect: "connect", SYS_rt_sigaction: "rt_sigaction",
 	SYS_rt_sigprocmask: "rt_sigprocmask", SYS_sched_yield: "sched_yield",
-	SYS_sched_getaffinity: "sched_getaffinity",
+	SYS_sched_getaffinity: "sched_getaffinity", SYS_nanosleep: "nanosleep",
+	SYS_clockNanosleep: "clock_nanosleep", SYS_sigaltstack: "sigaltstack",
 }
 
 var (
 	syscallTraceOnce sync.Once
 	syscallTraceFile *os.File
 	syscallTraceSeq  uint64
+	readTraceOnce    sync.Once
+	readTraceFile    *os.File
+	readTraceSeq     uint64
 )
 
 func syscallTrace() *os.File {
@@ -259,6 +299,45 @@ func syscallTrace() *os.File {
 		syscallTraceFile = f
 	})
 	return syscallTraceFile
+}
+
+func readTrace() *os.File {
+	readTraceOnce.Do(func() {
+		path := os.Getenv("GONIDBG_SYSCALL_READ_TRACE")
+		if path == "" {
+			return
+		}
+		f, err := os.Create(path)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[syscall-read-trace] open %s: %v\n", path, err)
+			return
+		}
+		readTraceFile = f
+	})
+	return readTraceFile
+}
+
+func (c *Context) traceRead(fh *openFile, fd uint64, buf uint64, requested uint64, before int64, ret int64) {
+	out := readTrace()
+	if out == nil || fh == nil {
+		return
+	}
+	readTraceSeq++
+	limit := ret
+	if limit < 0 {
+		limit = 0
+	}
+	if limit > 256 {
+		limit = 256
+	}
+	var hexData string
+	if limit > 0 {
+		if d, err := c.B.MemRead(buf, uint64(limit)); err == nil {
+			hexData = hex.EncodeToString(d)
+		}
+	}
+	fmt.Fprintf(out, "%06d fd=%d path=%q pos=%d req=%d ret=%d hex=%s\n",
+		readTraceSeq, fd, fh.path, before, requested, ret, hexData)
 }
 
 func (c *Context) errnoValue() uint32 {
@@ -293,10 +372,20 @@ func (c *Context) traceSyscall(num uint64, args [6]uint64, ret int64) {
 	}
 	pc, _ := c.B.RegRead(emu.RegPC)
 	lr, _ := c.B.RegRead(emu.RegLR)
+	extra := ""
+	if c.TraceContext != nil {
+		extra = c.TraceContext(pc, lr)
+	}
 	fmt.Fprintf(f,
-		"%06d nr=%d name=%s args=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x] ret=%d errno=%d pc=0x%x lr=0x%x%s\n",
+		"%06d nr=%d name=%s args=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x] ret=%d errno=%d pc=0x%x lr=0x%x%s%s\n",
 		syscallTraceSeq, num, name, args[0], args[1], args[2], args[3], args[4], args[5],
-		ret, c.errnoValue(), pc, lr, c.syscallDetail(num, args))
+		ret, c.errnoValue(), pc, lr, extra, c.syscallDetail(num, args))
+}
+
+// TraceSyscall records a syscall that was handled outside Dispatch, e.g. by the
+// cooperative scheduler. It is trace-only and does not write registers/errno.
+func (c *Context) TraceSyscall(num uint64, args [6]uint64, ret int64) {
+	c.traceSyscall(num, args, ret)
 }
 
 // Dispatch reads the syscall number + args from the backend, runs the handler,
@@ -325,7 +414,7 @@ func (c *Context) Dispatch() {
 func (c *Context) setErrnoFromRet(ret int64) {
 	if ret < 0 {
 		c.setErrno(int(-ret))
-	} else {
+	} else if strings.EqualFold(strings.TrimSpace(os.Getenv("GONIDBG_CLEAR_ERRNO_ON_SUCCESS")), "true") {
 		c.setErrno(0)
 	}
 }
@@ -573,7 +662,9 @@ func sysRead(c *Context, a [6]uint64) int64 {
 	if f == nil {
 		return -EBADF
 	}
+	before := f.pos
 	if f.chardev {
+		c.traceRead(f, a[0], a[1], a[2], before, 0)
 		return 0
 	}
 	data := c.fileData(f)
@@ -582,10 +673,12 @@ func sysRead(c *Context, a [6]uint64) int64 {
 		n = rem
 	}
 	if n <= 0 {
+		c.traceRead(f, a[0], a[1], a[2], before, 0)
 		return 0
 	}
 	c.B.MemWrite(a[1], data[f.pos:f.pos+n])
 	f.pos += n
+	c.traceRead(f, a[0], a[1], a[2], before, n)
 	return n
 }
 
@@ -612,7 +705,15 @@ func sysMkdirat(c *Context, a [6]uint64) int64 {
 	return 0
 }
 
-func sysRenameat(c *Context, _ [6]uint64) int64 {
+func sysRenameat(c *Context, a [6]uint64) int64 {
+	oldPath := c.readCStr(a[1])
+	newPath := c.readCStr(a[3])
+	if a[1] != 0 && a[1] == a[3] {
+		c.renameProbePtr = a[1]
+		c.renameProbePath = oldPath
+	} else if oldPath != "" && oldPath == newPath {
+		c.renameProbePath = oldPath
+	}
 	return -ENOENT
 }
 
@@ -688,6 +789,13 @@ func sysNewfstatat(c *Context, a [6]uint64) int64 {
 		}
 		return 0
 	}
+	if (c.renameProbePtr != 0 && a[1] == c.renameProbePtr) || (c.renameProbePath != "" && (path == c.renameProbePath || path == "")) {
+		writeStat(c, a[2], 0, false)
+		if c.Verbose {
+			fmt.Printf("[newfstatat] %q -> rename probe placeholder\n", path)
+		}
+		return 0
+	}
 	var size int64 = -1
 	if data, err := c.VFS.Read(path); err == nil {
 		size = int64(len(data))
@@ -722,10 +830,45 @@ func sysFutex(c *Context, a [6]uint64) int64 {
 	return 0
 }
 
+func sysNanosleep(c *Context, a [6]uint64) int64 {
+	req := a[0]
+	if req != 0 {
+		if b, err := c.B.MemRead(req, 16); err == nil && len(b) >= 16 {
+			sec := int64(binary.LittleEndian.Uint64(b[0:8]))
+			nsec := int64(binary.LittleEndian.Uint64(b[8:16]))
+			if sec >= 0 && nsec >= 0 {
+				d := time.Duration(sec)*time.Second + time.Duration(nsec)
+				if d > 0 {
+					if d > 250*time.Millisecond {
+						d = 250 * time.Millisecond
+					}
+					time.Sleep(d)
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func sysSocket(c *Context, _ [6]uint64) int64 {
+	fd := c.allocFd()
+	c.fdTable()[fd] = &openFile{path: "socket", chardev: true}
+	return int64(fd)
+}
+
+func sysConnect(c *Context, a [6]uint64) int64 {
+	if c.fdTable()[int32(a[0])] == nil {
+		return -EBADF
+	}
+	return -EPERM
+}
+
 func sysExit(c *Context, a [6]uint64) int64 {
 	c.Exited = true
 	c.ExitCode = int(int32(a[0]))
-	fmt.Printf("[syscall] exit_group(%d) — guest requested exit; stopping\n", c.ExitCode)
+	if c.Verbose {
+		fmt.Printf("[syscall] exit_group(%d) - guest requested exit; stopping\n", c.ExitCode)
+	}
 	_ = c.B.Stop()
 	return 0
 }
@@ -747,10 +890,15 @@ func sysBrk(c *Context, a [6]uint64) int64 {
 	return int64(want)
 }
 
-// nowTime returns the host clock, or the pinned Epoch if one was set.
+// nowTime returns the host clock, or an Epoch-based monotonic guest clock if
+// one was set. Pinning to an exact constant freezes native sleep loops; KQ's
+// clock still advances while starting from a deterministic-ish base.
 func (c *Context) nowTime() time.Time {
 	if c.Epoch != 0 {
-		return time.Unix(c.Epoch, 0)
+		if c.timeStart.IsZero() {
+			c.timeStart = time.Now()
+		}
+		return time.Unix(c.Epoch, 0).Add(time.Since(c.timeStart))
 	}
 	return time.Now()
 }

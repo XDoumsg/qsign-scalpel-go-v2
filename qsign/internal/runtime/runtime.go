@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	cryptoRand "crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -58,6 +59,16 @@ func (s *GlobalStore) Packets() []channel.SsoPacket {
 	return packets
 }
 
+func (s *GlobalStore) ClearPackets() {
+	s.Set("PACKET", []channel.SsoPacket{})
+}
+
+func (s *GlobalStore) SetPackets(packets []channel.SsoPacket) {
+	out := make([]channel.SsoPacket, len(packets))
+	copy(out, packets)
+	s.Set("PACKET", out)
+}
+
 func (s *GlobalStore) Snapshot() map[string]any {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -85,12 +96,14 @@ type QSecRuntime struct {
 	verbose bool
 	urandom *atomic.Bool
 	trace   *tracejson.Sink
+	slices  threadSlices
 }
 
 type RandomRead struct {
 	Path   string `json:"path"`
 	Size   int    `json:"size"`
 	Seed   string `json:"seed"`
+	Pinned bool   `json:"pinned"`
 	Offset uint64 `json:"offset"`
 	SHA256 string `json:"sha256"`
 	Prefix string `json:"prefix"`
@@ -121,8 +134,46 @@ type Options struct {
 	Epoch      int64
 	RandomSeed string
 	UID        int32
+	PID        int
+	PPID       int
+	InitSlices int
+	PreSlices  int
+	PostSlices int
 	Trace      *tracejson.Sink
 }
+
+const (
+	defaultInitThreadSlices     = 10
+	defaultPreSignThreadSlices  = 0
+	defaultPostSignThreadSlices = 0
+)
+
+type threadSlices struct {
+	init int
+	pre  int
+	post int
+}
+
+func normalizeThreadSlices(value int, fallback int) int {
+	if value < 0 {
+		return fallback
+	}
+	if value == 0 {
+		return fallback
+	}
+	return value
+}
+
+func (r *QSecRuntime) threadSlices(which func(threadSlices) int) int {
+	if r == nil {
+		return 0
+	}
+	return which(r.slices)
+}
+
+func initThreadSlices(s threadSlices) int     { return s.init }
+func preSignThreadSlices(s threadSlices) int  { return s.pre }
+func postSignThreadSlices(s threadSlices) int { return s.post }
 
 func New(opts Options) (*QSecRuntime, error) {
 	if opts.Config == nil {
@@ -157,6 +208,7 @@ func New(opts Options) (*QSecRuntime, error) {
 				"size":      read.Size,
 				"offset":    read.Offset,
 				"seed":      read.Seed,
+				"pinned":    read.Pinned,
 				"prefixHex": read.Prefix,
 				"sha256":    read.SHA256,
 			})
@@ -169,16 +221,19 @@ func New(opts Options) (*QSecRuntime, error) {
 	}
 
 	emu, err := emulator.New(emulator.Config{
-		AssetRoot:            opts.AssetRoot,
-		Engine:               opts.Engine,
-		JNI:                  opts.JNI,
-		ProcessName:          opts.Env.PackageName(),
-		Verbose:              opts.Verbose,
-		Epoch:                opts.Epoch,
-		RandomSeed:           opts.RandomSeed,
-		UID:                  runtimeUID,
-		RandomizeLoadBase:    true,
-		ResolveRandomDevices: true,
+		AssetRoot:             opts.AssetRoot,
+		Engine:                opts.Engine,
+		JNI:                   opts.JNI,
+		ProcessName:           opts.Env.PackageName(),
+		Pid:                   opts.PID,
+		PPid:                  opts.PPID,
+		Verbose:               opts.Verbose,
+		Epoch:                 opts.Epoch,
+		RandomSeed:            opts.RandomSeed,
+		UID:                   runtimeUID,
+		RandomizeLoadBase:     true,
+		ResolveRandomDevices:  true,
+		MainYieldThreadSlices: 5,
 		Trace: func(source string, event string, fields map[string]any) {
 			if opts.Trace != nil {
 				opts.Trace.Emit(source, event, fields)
@@ -196,14 +251,14 @@ func New(opts Options) (*QSecRuntime, error) {
 			UrandomFallback: false,
 			Trace:           opts.Trace,
 		}, randomTracker),
-		DirResolver:      DirResolver(opts.Env),
+		DirResolver:      DirResolver(opts.Env, opts.PID),
 		PropertyProvider: PropertyProvider(opts.Env),
 	})
 	if err != nil {
 		return nil, err
 	}
 	applyClassLookupStrategy(emu, opts.Env.PackageName())
-	kRoot := filepath.Join(opts.RepoRoot, "KQUnidbg")
+	kRoot := filepath.Join(opts.RepoRoot)
 	rt := &QSecRuntime{
 		Emu:     emu,
 		VM:      emu.VM(),
@@ -213,6 +268,11 @@ func New(opts Options) (*QSecRuntime, error) {
 		verbose: opts.Verbose,
 		urandom: &startupRandomAllowed,
 		trace:   opts.Trace,
+		slices: threadSlices{
+			init: normalizeThreadSlices(opts.InitSlices, defaultInitThreadSlices),
+			pre:  normalizeThreadSlices(opts.PreSlices, defaultPreSignThreadSlices),
+			post: normalizeThreadSlices(opts.PostSlices, defaultPostSignThreadSlices),
+		},
 	}
 	rt.Global.Set("FEBound", opts.Config.LibraryPath(kRoot, opts.Protocol))
 	rt.installHooks()
@@ -939,23 +999,10 @@ func (r *QSecRuntime) InitFEKit() error {
 	if err := r.InitReport(); err != nil {
 		return err
 	}
-	if _, err := r.Emu.RunThreadSlices(initThreadSlices()); err != nil {
+	if _, err := r.Emu.RunThreadSlices(r.threadSlices(initThreadSlices)); err != nil {
 		return err
 	}
 	return nil
-}
-
-func initThreadSlices() int {
-	const defaultSlices = 3
-	value := strings.TrimSpace(os.Getenv("QSIGN_INIT_THREAD_SLICES"))
-	if value == "" {
-		return defaultSlices
-	}
-	slices, err := strconv.Atoi(value)
-	if err != nil || slices < 0 {
-		return defaultSlices
-	}
-	return slices
 }
 
 func (r *QSecRuntime) QSecDoSomething(contextRef dvm.Ref) error {
@@ -1112,6 +1159,9 @@ func (r *QSecRuntime) SetCmdWhiteListChangeCallback(proxyRef dvm.Ref) error {
 
 func (r *QSecRuntime) Sign(req sign.Request) (*sign.Result, error) {
 	r.Global.Set("call", "sign")
+	if _, err := r.Emu.RunThreadSlices(r.threadSlices(preSignThreadSlices)); err != nil {
+		return nil, err
+	}
 	qsecRef := r.NewObjectRef("com/tencent/mobileqq/qsec/qsecurity/QSec", nil, true)
 	signRef := r.NewObjectRef("com/tencent/mobileqq/sign/QQSecuritySign", nil, true)
 	seq := make([]byte, 4)
@@ -1129,6 +1179,9 @@ func (r *QSecRuntime) Sign(req sign.Request) (*sign.Result, error) {
 		emulator.ArgString(req.UIN),
 	)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := r.Emu.RunThreadSlices(r.threadSlices(postSignThreadSlices)); err != nil {
 		return nil, err
 	}
 	obj := r.Emu.NativeObject(ret)
@@ -1410,7 +1463,7 @@ func (r *QSecRuntime) storeEstData(data []byte) {
 }
 
 func feboundTransform(opts Options) func(mode int32, data []byte) []byte {
-	kRoot := filepath.Join(opts.RepoRoot, "KQUnidbg")
+	kRoot := filepath.Join(opts.RepoRoot)
 	transformer, err := febound.Load(opts.Config.DTConfigPath(kRoot, opts.Protocol))
 	if err != nil {
 		return nil
@@ -1471,10 +1524,10 @@ func FileResolver(opts FileResolverOptions, randomTracker func(RandomRead)) func
 				return resolve(nil, false, nil)
 			}
 			offset := randomOffset
-			data := deterministicRandom(profile.RandomReadSize, opts.RandomSeed, offset)
+			data, pinned := randomBytes(profile.RandomReadSize, opts.RandomSeed, offset)
 			randomOffset += uint64(len(data))
 			if randomTracker != nil {
-				randomTracker(newRandomRead(path, data, effectiveRandomSeed(opts.RandomSeed), offset))
+				randomTracker(newRandomRead(path, data, opts.RandomSeed, pinned, offset))
 			}
 			return resolve(data, true, nil)
 		case "/proc/cpuinfo":
@@ -1551,7 +1604,7 @@ func realFileMapping(opts FileResolverOptions, guest string) ([]byte, bool, erro
 	if repoRoot == "" {
 		repoRoot = ".."
 	}
-	kRoot := filepath.Join(repoRoot, "KQUnidbg")
+	kRoot := filepath.Join(repoRoot)
 	commonFiles := commonFilesPath(opts, kRoot)
 	if guest == profile.APKPath(opts.Env.PackageName()) {
 		return readRequiredGuestFile(commonFiles, "dummy.apk", guest)
@@ -1617,7 +1670,7 @@ func kotlinMapsFixture(opts FileResolverOptions) ([]byte, bool) {
 	if repoRoot == "" {
 		repoRoot = ".."
 	}
-	path := filepath.Join(repoRoot, "KQUnidbg", "qsign", "src", "main", "kotlin", "org", "open", "kqunidbg", "unidbg", "env", "files", "maps.kt")
+	path := filepath.Join(repoRoot, "qsign", "internal", "runtime", "testdata", "maps.kt")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, false
@@ -1640,9 +1693,13 @@ func kotlinMapsFixture(opts FileResolverOptions) ([]byte, bool) {
 	return []byte(strings.Join(lines, "\n") + "\n"), true
 }
 
-func DirResolver(envData env.Data) func(string) ([]emulator.DirEntry, bool, error) {
+func DirResolver(envData env.Data, pid ...int) func(string) ([]emulator.DirEntry, bool, error) {
+	runtimePID := 0
+	if len(pid) > 0 {
+		runtimePID = pid[0]
+	}
 	return func(path string) ([]emulator.DirEntry, bool, error) {
-		entries, ok := profile.RuntimeDirEntries(envData.PackageName(), 0, path)
+		entries, ok := profile.RuntimeDirEntries(envData.PackageName(), runtimePID, path)
 		if !ok {
 			return nil, false, nil
 		}
@@ -1655,7 +1712,10 @@ func DirResolver(envData env.Data) func(string) ([]emulator.DirEntry, bool, erro
 }
 
 func deterministicRandom(size int, randomSeed string, offset uint64) []byte {
-	seed := []byte(effectiveRandomSeed(randomSeed))
+	seed := []byte(randomSeed)
+	if len(seed) == 0 {
+		seed = []byte(profile.DefaultRandomSeed)
+	}
 	out := make([]byte, size)
 	for i := range out {
 		pos := offset + uint64(i)
@@ -1664,14 +1724,18 @@ func deterministicRandom(size int, randomSeed string, offset uint64) []byte {
 	return out
 }
 
-func effectiveRandomSeed(randomSeed string) string {
-	if randomSeed == "" {
-		return profile.DefaultRandomSeed
+func randomBytes(size int, randomSeed string, offset uint64) ([]byte, bool) {
+	if randomSeed != "" {
+		return deterministicRandom(size, randomSeed, offset), true
 	}
-	return randomSeed
+	out := make([]byte, size)
+	if _, err := cryptoRand.Read(out); err == nil {
+		return out, false
+	}
+	return deterministicRandom(size, profile.DefaultRandomSeed, offset), true
 }
 
-func newRandomRead(path string, data []byte, seed string, offset uint64) RandomRead {
+func newRandomRead(path string, data []byte, seed string, pinned bool, offset uint64) RandomRead {
 	sum := sha256.Sum256(data)
 	prefixSize := 32
 	if len(data) < prefixSize {
@@ -1681,6 +1745,7 @@ func newRandomRead(path string, data []byte, seed string, offset uint64) RandomR
 		Path:   path,
 		Size:   len(data),
 		Seed:   seed,
+		Pinned: pinned,
 		Offset: offset,
 		SHA256: hex.EncodeToString(sum[:]),
 		Prefix: hex.EncodeToString(data[:prefixSize]),

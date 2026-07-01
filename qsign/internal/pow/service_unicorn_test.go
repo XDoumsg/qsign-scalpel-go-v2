@@ -12,7 +12,7 @@ import (
 
 func TestNewLoadsLibPow(t *testing.T) {
 	repoRoot := filepath.Clean(filepath.Join("..", "..", ".."))
-	cfg, err := config.Load(filepath.Join(repoRoot, "KQUnidbg", "qsign", "config.json"))
+	cfg, err := config.Load(filepath.Join(repoRoot, "qsign", "config.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

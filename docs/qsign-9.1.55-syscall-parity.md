@@ -1,5 +1,10 @@
 # qsign 9.1.55 Syscall Parity Notes
 
+> Superseded for memcpy raw detection details: see
+> `docs/qsign-9.1.55-memcpy-raw-syscall-auxv.md`. The old conclusion that
+> normalization fixed `...ff...` was temporary and has been reverted; raw parity
+> is now `be -> fe` fixed by auxv, with `fe -> ff` still under investigation.
+
 ## Result
 
 Go qsign 9.1.55 now runs through the Unicorn smoke path successfully.
@@ -16,8 +21,8 @@ The user-reported `011d0000000000fe000502000000` was one bit short in the
 
 The successful local run produced:
 
-- `/tmp/go-9155-sign.json` with `"version":"9.1.55"` and `"ok":true`
-- non-empty `sign`, `extra`, `token`, detection output, and one ECDH packet
+- `/tmp/go-9155-compact-default.json` with `"version":"9.1.55"` and `"ok":true`
+- non-empty `sign`, `extra`, `token`, detection output, and two ECDH packets
 - `/tmp/go-9155-syscalls.log` with 2901 syscall rows and no final `exit_group(1)` failure
 
 ## Verified Command
@@ -25,16 +30,18 @@ The successful local run produced:
 Run from `qsign/`:
 
 ```sh
-QSIGN_VERSION=9.1.55 \
-QSIGN_QUA=V1_AND_SQ_9.1.55_9218_YYB_D \
-GONIDBG_SYSCALL_TRACE=/tmp/go-9155-syscalls.log \
-GONIDBG_UNICORN=/opt/homebrew/Cellar/unicorn/2.1.4/lib/libunicorn.2.dylib \
-CGO_ENABLED=1 \
-CGO_CFLAGS="-I/opt/homebrew/Cellar/unicorn/2.1.4/include" \
-go run -tags unicorn ./cmd/qsign-smoke sign-json
+go run -tags unicorn ./cmd/qsign-smoke sign-json > /tmp/go-9155-compact-default.json
 ```
 
-Homebrew Unicorn was used for the local macOS run. `GONIDBG_UNICORN` must point at the dylib because the Go Unicorn shim loads the library at runtime.
+Homebrew Unicorn is auto-discovered on macOS from `/opt/homebrew` or
+`/usr/local`. `GONIDBG_UNICORN` is still accepted as an explicit override.
+
+Add syscall tracing only when needed:
+
+```sh
+GONIDBG_SYSCALL_TRACE=/tmp/go-9155-syscalls.log \
+go run -tags unicorn ./cmd/qsign-smoke sign-json > /tmp/go-9155-compact-default.json
+```
 
 ## Trace Files
 

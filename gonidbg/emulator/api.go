@@ -44,6 +44,9 @@ func (e *Emulator) WriteBytes(addr uint64, data []byte) error { return e.be.MemW
 // ReadBytes reads n bytes from guest memory at addr.
 func (e *Emulator) ReadBytes(addr, n uint64) ([]byte, error) { return e.be.MemRead(addr, n) }
 
+// FlushCache drops translated/JIT'd code while keeping guest memory and state.
+func (e *Emulator) FlushCache() error { return e.be.FlushCache() }
+
 // WriteCString writes s followed by a NUL terminator at addr.
 func (e *Emulator) WriteCString(addr uint64, s string) error {
 	return e.be.MemWrite(addr, append([]byte(s), 0))

@@ -6,7 +6,7 @@ import (
 )
 
 func TestLoadKotlinConfig(t *testing.T) {
-	cfg, err := Load(filepath.Join("..", "..", "..", "KQUnidbg", "qsign", "config.json"))
+	cfg, err := Load(filepath.Join("..", "..", "..", "qsign", "config.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestLoadKotlinConfig(t *testing.T) {
 func TestPaths(t *testing.T) {
 	cfg := Config{CommonFiles: "library/common"}
 	protocol := Protocol{Path: "library/9.1.16"}
-	root := "/repo/KQUnidbg"
+	root := "/repo"
 	if got := cfg.LibraryPath(root, protocol); got != filepath.Join(root, "qsign", "library/9.1.16", "libfekit.so") {
 		t.Fatalf("LibraryPath = %q", got)
 	}

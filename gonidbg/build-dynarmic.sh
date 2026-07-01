@@ -89,19 +89,25 @@ FMT_CORE="$DYN_SRC/externals/fmt/include/fmt/core.h"
 FMT_OSTREAM="$DYN_SRC/externals/fmt/include/fmt/ostream.h"
 if ! grep -q '0 && (FMT_GCC_VERSION >= 1000' "$FMT_CORE"; then
   echo "[patch] fmt core.h: disable consteval (clang compat)"
-  sed -i 's/#  if ((FMT_GCC_VERSION >= 1000/#  if (0 \&\& (FMT_GCC_VERSION >= 1000/' "$FMT_CORE"
-  sed -i 's/      (defined(__cpp_consteval) &&/      (0 \&\& defined(__cpp_consteval) \&\&/' "$FMT_CORE"
+  tmp="$FMT_CORE.tmp"
+  sed 's/#  if ((FMT_GCC_VERSION >= 1000/#  if (0 \&\& (FMT_GCC_VERSION >= 1000/' "$FMT_CORE" \
+    | sed 's/      (defined(__cpp_consteval) &&/      (0 \&\& defined(__cpp_consteval) \&\&/' > "$tmp"
+  mv "$tmp" "$FMT_CORE"
 fi
 if ! grep -q 'defined(_LIBCPP_VERSION) && 0' "$FMT_OSTREAM"; then
   echo "[patch] fmt ostream.h: drop libc++ <__std_stream> branches"
-  sed -i 's/defined(_WIN32) && defined(_LIBCPP_VERSION)/defined(_WIN32) \&\& defined(_LIBCPP_VERSION) \&\& 0/g' "$FMT_OSTREAM"
+  tmp="$FMT_OSTREAM.tmp"
+  sed 's/defined(_WIN32) && defined(_LIBCPP_VERSION)/defined(_WIN32) \&\& defined(_LIBCPP_VERSION) \&\& 0/g' "$FMT_OSTREAM" > "$tmp"
+  mv "$tmp" "$FMT_OSTREAM"
 fi
 #  (c) mcl: clang>=18 won't match its template-template pattern against
 #      std::integer_sequence; add a concrete specialization (all dynarmic uses).
 MCL_LS="$DYN_SRC/externals/mcl/include/mcl/mp/typelist/lift_sequence.hpp"
 if ! grep -q 'integer_sequence<T, values...>' "$MCL_LS"; then
   echo "[patch] mcl lift_sequence.hpp: concrete std::integer_sequence specialization"
-  sed -i 's/#include <type_traits>/#include <type_traits>\n#include <utility>/' "$MCL_LS"
+  tmp="$MCL_LS.tmp"
+  sed 's/#include <type_traits>/#include <type_traits>\n#include <utility>/' "$MCL_LS" > "$tmp"
+  mv "$tmp" "$MCL_LS"
   awk '1; /^struct lift_sequence_impl<VLT<T, values...>> \{/{f=1} f&&/^};/&&!done{print "";print "template<class T, T... values>";print "struct lift_sequence_impl<std::integer_sequence<T, values...>> {";print "    using type = list<std::integral_constant<T, values>...>;";print "};";done=1}' "$MCL_LS" > "$MCL_LS.tmp" && mv "$MCL_LS.tmp" "$MCL_LS"
 fi
 
@@ -149,16 +155,29 @@ echo "[cmake] configure -> $BUILD_DIR"
   -DCMAKE_TOOLCHAIN_FILE="$DYN_SRC/zig-toolchain.cmake" \
   -DCMAKE_MAKE_PROGRAM="$NINJA" \
   -DCMAKE_BUILD_TYPE=Release -DDYNARMIC_TESTS=OFF -DBUILD_SHARED_LIBS=OFF \
+  -DDYNARMIC_USE_BUNDLED_EXTERNALS=ON \
   -DCMAKE_POLICY_DEFAULT_CMP0167=OLD -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
   -DBoost_INCLUDE_DIR="$BOOST_INC"
 echo "[ninja] build dynarmic (-j$JOBS)"
 "$NINJA" -C "$BUILD_DIR" dynarmic -j "$JOBS"
 
-# 7) collect libs + headers into the ASCII vendor dir
-echo "[vendor] -> $DYN_VENDOR"
-rm -rf "$DYN_VENDOR"; mkdir -p "$DYN_VENDOR/lib" "$DYN_VENDOR/include"
-find "$BUILD_DIR" -name '*.a' -exec cp {} "$DYN_VENDOR/lib/" \;
-cp -r "$DYN_SRC/src/dynarmic" "$DYN_VENDOR/include/"   # dynarmic/interface/* headers
+# 7) install bundled externals + dynarmic into the ASCII vendor dir
+echo "[install] -> $DYN_VENDOR"
+rm -rf "$DYN_VENDOR"
+mkdir -p "$DYN_VENDOR"
+"$CMAKE" --install "$BUILD_DIR" --prefix "$DYN_VENDOR" --component Runtime || true
+"$CMAKE" --install "$BUILD_DIR" --prefix "$DYN_VENDOR" || true
+mkdir -p "$DYN_VENDOR/lib" "$DYN_VENDOR/include"
+find "$BUILD_DIR" -name 'lib*.a' -exec cp {} "$DYN_VENDOR/lib/" \;
+cp -R "$DYN_SRC/src/dynarmic" "$DYN_VENDOR/include/"   # dynarmic/interface/* headers
+cp -R "$DYN_SRC/externals/fmt/include/fmt" "$DYN_VENDOR/include/"
+cp -R "$DYN_SRC/externals/mcl/include/mcl" "$DYN_VENDOR/include/"
+cp -R "$DYN_SRC/externals/zydis/include/Zydis" "$DYN_VENDOR/include/"
+cp -R "$DYN_SRC/externals/zycore/include/Zycore" "$DYN_VENDOR/include/"
+cp -R "$DYN_SRC/build/externals/fmt" "$DYN_VENDOR/lib/cmake/" 2>/dev/null || true
+cp -R "$DYN_SRC/build/externals/mcl" "$DYN_VENDOR/lib/cmake/" 2>/dev/null || true
+cp -R "$DYN_SRC/build/externals/zydis" "$DYN_VENDOR/lib/cmake/" 2>/dev/null || true
+cp -R "$DYN_SRC/build/externals/zycore" "$DYN_VENDOR/lib/cmake/" 2>/dev/null || true
 
 echo ""
 echo "[ok] dynarmic vendored. libs:"
@@ -171,5 +190,5 @@ echo ""
 echo "Or build the server directly:"
 echo "  export CC=\"zig cc\" CXX=\"zig c++\" CGO_ENABLED=1 CGO_CFLAGS_ALLOW=.*"
 echo "  export CGO_CXXFLAGS=\"-I$DYN_VENDOR/include -std=c++20 -mcpu=$MCPU\""
-echo "  export CGO_LDFLAGS=\"-L$DYN_VENDOR/lib -ldynarmic -lmcl -lfmt -lZydis -lZycore -lc++\""
+echo "  export CGO_LDFLAGS=\"-L$DYN_VENDOR/lib -ldynarmic -lc++\""
 echo "  go build -tags dynarmic -o douyin ./examples/dy-server"

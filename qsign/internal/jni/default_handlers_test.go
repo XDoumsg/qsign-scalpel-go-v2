@@ -544,8 +544,8 @@ func TestPackageManagerGIDsSetPendingException(t *testing.T) {
 func readKotlinQSecJni(t *testing.T) string {
 	t.Helper()
 	paths := []string{
-		"../../../KQUnidbg/qsign/src/main/kotlin/org/open/kqunidbg/unidbg/env/QSecJni.kt",
-		"../../../../KQUnidbg/qsign/src/main/kotlin/org/open/kqunidbg/unidbg/env/QSecJni.kt",
+		"testdata/reference/QSecJni.kt",
+		"../../testdata/reference/QSecJni.kt",
 	}
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
@@ -1234,7 +1234,7 @@ func TestKotlinObjectAndBooleanHandlers(t *testing.T) {
 	}
 	acquireProvider, _ := registry.Object("android/content/ContentResolver->acquireContentProviderClient(Ljava/lang/String;)Landroid/content/ContentProviderClient;")
 	if got := acquireProvider(ctx); got != nil {
-		t.Fatalf("acquireContentProviderClient = %#v, want nil like KQUnidbg", got)
+		t.Fatalf("acquireContentProviderClient = %#v, want nil", got)
 	}
 	queryIntentServices, _ := registry.Object("android/content/pm/PackageManager->queryIntentServices(Landroid/content/Intent;I)Ljava/util/List;")
 	services := queryIntentServices(ctx)

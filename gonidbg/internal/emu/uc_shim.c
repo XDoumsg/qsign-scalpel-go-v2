@@ -10,9 +10,19 @@ static void *dlload(const char *p) { return (void *)LoadLibraryA(p); }
 static void *dlfn(void *h, const char *n) { return (void *)GetProcAddress((HMODULE)h, n); }
 #else
 #include <dlfcn.h>
+#include <glob.h>
 #include <pthread.h>
 static void *dlload(const char *p) { return dlopen(p, RTLD_NOW | RTLD_GLOBAL); }
 static void *dlfn(void *h, const char *n) { return dlsym(h, n); }
+static void *dlload_glob(const char *pattern) {
+	glob_t g;
+	void *h = NULL;
+	if (glob(pattern, 0, NULL, &g) == 0) {
+		for (size_t i = 0; i < g.gl_pathc && !h; i++) h = dlload(g.gl_pathv[i]);
+	}
+	globfree(&g);
+	return h;
+}
 #endif
 
 // ---- libunicorn entry points, resolved at runtime --------------------------
@@ -57,6 +67,14 @@ int ucs_load(const char *path) {
 	if (!h) h = dlload("unicorn.dll");
 	if (!h) h = dlload("C:/ucvendor/unicorn.dll");
 #else
+	if (!h) h = dlload("/opt/homebrew/lib/libunicorn.2.dylib");
+	if (!h) h = dlload("/opt/homebrew/lib/libunicorn.dylib");
+	if (!h) h = dlload("/usr/local/lib/libunicorn.2.dylib");
+	if (!h) h = dlload("/usr/local/lib/libunicorn.dylib");
+	if (!h) h = dlload_glob("/opt/homebrew/Cellar/unicorn/*/lib/libunicorn.2.dylib");
+	if (!h) h = dlload_glob("/opt/homebrew/Cellar/unicorn/*/lib/libunicorn.dylib");
+	if (!h) h = dlload_glob("/usr/local/Cellar/unicorn/*/lib/libunicorn.2.dylib");
+	if (!h) h = dlload_glob("/usr/local/Cellar/unicorn/*/lib/libunicorn.dylib");
 	if (!h) h = dlload("libunicorn.so.2");
 	if (!h) h = dlload("libunicorn.so");
 #endif

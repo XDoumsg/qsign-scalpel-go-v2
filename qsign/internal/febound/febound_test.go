@@ -6,7 +6,7 @@ import (
 )
 
 func TestTransformMatchesKotlinFEBoundAlgorithm(t *testing.T) {
-	transformer, err := Load(filepath.Join("..", "..", "..", "KQUnidbg", "qsign", "library", "9.1.16", "dtconfig.json"))
+	transformer, err := Load(filepath.Join("..", "..", "..", "qsign", "library", "9.1.16", "dtconfig.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func TestTransformMatchesKotlinFEBoundAlgorithm(t *testing.T) {
 }
 
 func TestTransformUnsupportedModeReturnsZeroedOutput(t *testing.T) {
-	transformer, err := Load(filepath.Join("..", "..", "..", "KQUnidbg", "qsign", "library", "9.1.16", "dtconfig.json"))
+	transformer, err := Load(filepath.Join("..", "..", "..", "qsign", "library", "9.1.16", "dtconfig.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

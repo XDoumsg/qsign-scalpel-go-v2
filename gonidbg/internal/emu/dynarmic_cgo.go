@@ -7,7 +7,7 @@
 //
 //	CGO_ENABLED=1 CXX="zig c++" \
 //	CGO_CXXFLAGS="-IC:/dynvendor/include -std=c++20" \
-//	CGO_LDFLAGS="-LC:/dynvendor/lib -ldynarmic -lmcl -lfmt -lZydis -lZycore -lc++" \
+//	CGO_LDFLAGS="-LC:/dynvendor/lib -ldynarmic -lc++" \
 //	go build -tags dynarmic ./...
 //
 // Unlike the unicorn backend, dynarmic serves guest memory through callbacks

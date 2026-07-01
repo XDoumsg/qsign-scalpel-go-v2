@@ -35,7 +35,7 @@ func TestAndroidProperties(t *testing.T) {
 
 func TestDefaultDTCProfile(t *testing.T) {
 	dtc := DefaultDTCProfile()
-	if DefaultQSignVersion != "9.1.16" {
+	if DefaultQSignVersion != "9.1.55" {
 		t.Fatalf("DefaultQSignVersion = %q", DefaultQSignVersion)
 	}
 	if dtc.AppVersionName != DefaultQSignVersion || dtc.AppVersionCode != "8032" {
@@ -230,7 +230,8 @@ func TestRuntimeControlsFromEnv(t *testing.T) {
 		}
 		return ""
 	})
-	if controls.Verbose || controls.Epoch != 0 || controls.RandomSeed != "" || controls.UID != 0 {
+	if controls.Verbose || controls.Epoch != 0 || controls.RandomSeed != "" ||
+		controls.UID != PackageUID || controls.PID != DefaultPID || controls.PPID != DefaultPPID {
 		t.Fatalf("invalid/default controls = %+v", controls)
 	}
 }

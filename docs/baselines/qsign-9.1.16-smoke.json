@@ -48,8 +48,8 @@
         }
     ],
     "paths": {
-        "library": "KQUnidbg/qsign/library/9.1.16/libfekit.so",
-        "dtconfig": "KQUnidbg/qsign/library/9.1.16/dtconfig.json",
-        "commonFiles": "KQUnidbg/qsign/library/common"
+        "library": "qsign/library/9.1.16/libfekit.so",
+        "dtconfig": "qsign/library/9.1.16/dtconfig.json",
+        "commonFiles": "qsign/library/common"
     }
 }

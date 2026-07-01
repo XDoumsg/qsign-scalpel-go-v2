@@ -52,6 +52,21 @@ type signJSON struct {
 	Compare *comparison  `json:"compare,omitempty"`
 }
 
+type compactSignJSON struct {
+	Input       smokeInput       `json:"input"`
+	OK          bool             `json:"ok"`
+	Result      signResult       `json:"result"`
+	Debug       compactDebugJSON `json:"debug,omitempty"`
+	Packets     []compactPacket  `json:"packets,omitempty"`
+	PacketCount int              `json:"packetCount"`
+	Compare     *comparison      `json:"compare,omitempty"`
+}
+
+type compactDebugJSON struct {
+	DetectionSource  string            `json:"detectionSource,omitempty"`
+	DetectionSummary *detectionSummary `json:"detectionSummary,omitempty"`
+}
+
 type bytesJSON struct {
 	Input  smokeInput `json:"input"`
 	OK     bool       `json:"ok"`
@@ -76,6 +91,13 @@ type packetJSON struct {
 	Cmd        string `json:"cmd"`
 	DataHex    string `json:"dataHex"`
 	CallbackID int64  `json:"callbackId"`
+}
+
+type compactPacket struct {
+	Cmd        string `json:"cmd"`
+	CallbackID int64  `json:"callbackId"`
+	DataLength int    `json:"dataLength"`
+	DataPrefix string `json:"dataPrefix,omitempty"`
 }
 
 type debugJSON struct {
@@ -164,7 +186,7 @@ type baselineMetadata struct {
 }
 
 func main() {
-	configPath := filepath.Join("..", "KQUnidbg", "qsign", "config.json")
+	configPath := filepath.Join("..", "qsign", "config.json")
 	mode := "config"
 	if len(os.Args) > 1 {
 		mode = os.Args[1]
@@ -177,9 +199,11 @@ func main() {
 		fmt.Fprintf(os.Stderr, "load config: %v\n", err)
 		os.Exit(1)
 	}
-	version := strings.TrimSpace(os.Getenv("QSIGN_VERSION"))
-	if version == "" {
-		version = "9.1.16"
+	version := profile.DefaultQSignVersion
+	if mode == "compare-baseline" {
+		if override := strings.TrimSpace(os.Getenv("QSIGN_VERSION")); override != "" {
+			version = override
+		}
 	}
 	protocol, err := cfg.MustProtocol(version)
 	if err != nil {
@@ -187,10 +211,12 @@ func main() {
 		os.Exit(1)
 	}
 	input := defaultSmokeInput(protocol)
-	if qua := strings.TrimSpace(os.Getenv("QSIGN_QUA")); qua != "" {
+	if qua := smokeQUAOverride(mode); qua != "" {
 		input.Qua = qua
+	} else if version == "9.1.55" {
+		input.Qua = "V1_AND_SQ_9.1.55_9218_YYB_D"
 	}
-	controls := profile.RuntimeControlsFromEnv(os.Getenv)
+	controls := smokeRuntimeControls(mode)
 	trace, err := tracejson.Open(os.Getenv("QSIGN_TRACE_JSON"), "go")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "trace json: %v\n", err)
@@ -218,7 +244,11 @@ func main() {
 				output.Compare = cmp
 			}
 			if mode == "sign-json" || mode == "compare-baseline" {
-				if err := json.NewEncoder(os.Stdout).Encode(output); err != nil {
+				value := any(output)
+				if mode == "sign-json" && !fullSmokeJSON() {
+					value = compactSignOutput(output)
+				}
+				if err := json.NewEncoder(os.Stdout).Encode(value); err != nil {
 					fmt.Fprintf(os.Stderr, "encode json: %v\n", err)
 					os.Exit(1)
 				}
@@ -249,6 +279,11 @@ func main() {
 			Epoch:      input.Epoch,
 			RandomSeed: input.RandomSeed,
 			UID:        input.UID,
+			PID:        controls.PID,
+			PPID:       controls.PPID,
+			InitSlices: smokeThreadSlices(mode, "QSIGN_INIT_THREAD_SLICES", 0),
+			PreSlices:  smokeThreadSlices(mode, "QSIGN_PRE_SIGN_THREAD_SLICES", 0),
+			PostSlices: smokeThreadSlices(mode, "QSIGN_POST_SIGN_THREAD_SLICES", 0),
 			Trace:      trace,
 		})
 		if err != nil {
@@ -278,6 +313,68 @@ func main() {
 		return
 	}
 	fmt.Printf("qsign skeleton ok: version=%s qua=%s path=%s\n", protocol.Version, protocol.Qua, protocol.Path)
+}
+
+func smokeQUAOverride(mode string) string {
+	if mode != "compare-baseline" {
+		return ""
+	}
+	return strings.TrimSpace(os.Getenv("QSIGN_QUA"))
+}
+
+func smokeRuntimeControls(mode string) profile.RuntimeControls {
+	if mode == "compare-baseline" {
+		return profile.RuntimeControlsFromEnv(os.Getenv)
+	}
+	return profile.DefaultRuntimeControls()
+}
+
+func smokeThreadSlices(mode string, name string, fallback int) int {
+	if mode != "compare-baseline" {
+		return fallback
+	}
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback
+	}
+	slices, err := strconv.Atoi(value)
+	if err != nil || slices < 0 {
+		return fallback
+	}
+	return slices
+}
+
+func fullSmokeJSON() bool {
+	value := strings.TrimSpace(os.Getenv("QSIGN_SMOKE_FULL_JSON"))
+	return value == "1" || strings.EqualFold(value, "true")
+}
+
+func compactSignOutput(output signJSON) compactSignJSON {
+	packets := make([]compactPacket, len(output.Packets))
+	for i, packet := range output.Packets {
+		prefix := packet.DataHex
+		if len(prefix) > 64 {
+			prefix = prefix[:64]
+		}
+		packets[i] = compactPacket{
+			Cmd:        packet.Cmd,
+			CallbackID: packet.CallbackID,
+			DataLength: len(packet.DataHex) / 2,
+			DataPrefix: prefix,
+		}
+	}
+	return compactSignJSON{
+		Input:  output.Input,
+		OK:     output.OK,
+		Result: output.Result,
+		Debug: compactDebugJSON{
+			DetectionSource:  output.Debug.DetectionSource,
+			DetectionSummary: output.Debug.DetectionSummary,
+		},
+		Packets:     packets,
+		PacketCount: len(output.Packets),
+		Compare:     output.Compare,
+	}
 }
 
 func installSmokeTraceHooks(rt *runtime.QSecRuntime) (func(), error) {
@@ -1343,6 +1440,11 @@ func runSign(ctx context.Context, cfg *config.Config, protocol config.Protocol, 
 		Epoch:      input.Epoch,
 		RandomSeed: input.RandomSeed,
 		UID:        input.UID,
+		PID:        controls.PID,
+		PPID:       controls.PPID,
+		InitSlices: smokeThreadSlices(mode, "QSIGN_INIT_THREAD_SLICES", 0),
+		PreSlices:  smokeThreadSlices(mode, "QSIGN_PRE_SIGN_THREAD_SLICES", 0),
+		PostSlices: smokeThreadSlices(mode, "QSIGN_POST_SIGN_THREAD_SLICES", 0),
 		Trace:      trace,
 	})
 	if err != nil {
@@ -1421,6 +1523,11 @@ func runBytesMode(ctx context.Context, cfg *config.Config, protocol config.Proto
 		Epoch:      input.Epoch,
 		RandomSeed: input.RandomSeed,
 		UID:        input.UID,
+		PID:        controls.PID,
+		PPID:       controls.PPID,
+		InitSlices: smokeThreadSlices(mode, "QSIGN_INIT_THREAD_SLICES", 0),
+		PreSlices:  smokeThreadSlices(mode, "QSIGN_PRE_SIGN_THREAD_SLICES", 0),
+		PostSlices: smokeThreadSlices(mode, "QSIGN_POST_SIGN_THREAD_SLICES", 0),
 	})
 	if err != nil {
 		return bytesJSON{}, fmt.Errorf("create manager: %w", err)
@@ -1552,7 +1659,7 @@ func compareWithBaseline(output signJSON, path string) (*comparison, error) {
 		if output.Input.Epoch != 0 {
 			notes = append(notes, "sign differs with guest clock pinned; remaining parity work is matching Kotlin baseline time/random/detection inputs")
 		} else {
-			notes = append(notes, "sign differs; set QSIGN_EPOCH to pin guest clock and separate time variance from remaining parity work")
+			notes = append(notes, "sign differs; compare-baseline can use QSIGN_EPOCH to pin guest clock and separate time variance from remaining parity work")
 		}
 	}
 	if matches["extra"] && matches["token"] && matches["packetCount"] {
@@ -1562,7 +1669,7 @@ func compareWithBaseline(output signJSON, path string) (*comparison, error) {
 		if output.Input.RandomSeed != "" {
 			notes = append(notes, fmt.Sprintf("packet bodies differ with QSIGN_RANDOM_SEED=%q; Go /dev/urandom stream is pinned for this run", output.Input.RandomSeed))
 		} else {
-			notes = append(notes, "packet bodies differ; set QSIGN_RANDOM_SEED to pin Go /dev/urandom while separating random variance")
+			notes = append(notes, "packet bodies differ; default /dev/urandom is unpinned, compare-baseline can use QSIGN_RANDOM_SEED to pin it")
 		}
 		if count := randomReadCount(output.Debug.RandomReads); count > 0 {
 			notes = append(notes, fmt.Sprintf("Go /dev/urandom reads observed: %d", count))

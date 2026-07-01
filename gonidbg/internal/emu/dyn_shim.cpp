@@ -10,6 +10,7 @@
 #include "dynarmic/interface/halt_reason.h"
 
 #include <array>
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
@@ -43,6 +44,7 @@ constexpr unsigned PT_BITS = 32;
 // raises a NoExecuteFault — that's how a return to the call sentinel stops a run.
 struct Mem {
 	std::unordered_map<uint64_t, uint8_t *> pages;
+	std::vector<std::pair<uint64_t, uint64_t>> mapped_ranges; // page-index half-open ranges
 	std::vector<void *> ptbl; // [va>>12] -> host page; consumed by config.page_table
 
 	Mem() : ptbl(size_t(1) << (PT_BITS - 12), nullptr) {}
@@ -65,12 +67,13 @@ struct Mem {
 	void map(uint64_t addr, uint64_t size) {
 		uint64_t a = addr & ~(PAGE - 1);
 		uint64_t end = (addr + size + PAGE - 1) & ~(PAGE - 1);
-		for (uint64_t p = a; p < end; p += PAGE) page(p, true);
+		map_range(a >> 12, end >> 12);
 	}
 
 	void unmap(uint64_t addr, uint64_t size) {
 		uint64_t a = addr & ~(PAGE - 1);
 		uint64_t end = (addr + size + PAGE - 1) & ~(PAGE - 1);
+		unmap_range(a >> 12, end >> 12);
 		for (uint64_t p = a; p < end; p += PAGE) {
 			uint64_t pg = p >> 12;
 			if (pg < ptbl.size()) ptbl[pg] = nullptr; // drop from the fast path first
@@ -82,7 +85,53 @@ struct Mem {
 		}
 	}
 
-	bool mapped(uint64_t va) { return page(va, false) != nullptr; }
+	bool mapped(uint64_t va) {
+		uint64_t pg = va >> 12;
+		auto it = std::upper_bound(
+			mapped_ranges.begin(), mapped_ranges.end(), std::make_pair(pg, UINT64_MAX),
+			[](const auto &a, const auto &b) { return a.first < b.first; });
+		if (it == mapped_ranges.begin()) return false;
+		--it;
+		return it->first <= pg && pg < it->second;
+	}
+
+	void map_range(uint64_t begin, uint64_t end) {
+		if (begin >= end) return;
+		std::vector<std::pair<uint64_t, uint64_t>> out;
+		bool inserted = false;
+		for (auto r : mapped_ranges) {
+			if (r.second < begin) {
+				out.push_back(r);
+				continue;
+			}
+			if (end < r.first) {
+				if (!inserted) {
+					out.push_back({begin, end});
+					inserted = true;
+				}
+				out.push_back(r);
+				continue;
+			}
+			begin = std::min(begin, r.first);
+			end = std::max(end, r.second);
+		}
+		if (!inserted) out.push_back({begin, end});
+		mapped_ranges.swap(out);
+	}
+
+	void unmap_range(uint64_t begin, uint64_t end) {
+		if (begin >= end) return;
+		std::vector<std::pair<uint64_t, uint64_t>> out;
+		for (auto r : mapped_ranges) {
+			if (end <= r.first || r.second <= begin) {
+				out.push_back(r);
+				continue;
+			}
+			if (r.first < begin) out.push_back({r.first, begin});
+			if (end < r.second) out.push_back({end, r.second});
+		}
+		mapped_ranges.swap(out);
+	}
 
 	void read(uint64_t addr, void *dst, uint64_t n) {
 		uint8_t *d = static_cast<uint8_t *>(dst);

@@ -38,7 +38,9 @@ func TestClientSendDispatchesResponse(t *testing.T) {
 			serverDone <- err
 			return
 		}
-		if header.Sequence != 0x10000 || header.Command != "wtlogin.login" || header.AndroidID != "android-id" {
+		t.Logf("server received sso request seq=%d appID=%d cmd=%s androidID=%s payload=%x reserve=%x",
+			header.Sequence, header.AppID, header.Command, header.AndroidID, payload, header.Reserve)
+		if header.Sequence != 0x10000 || header.AppID != 537253687 || header.Command != "wtlogin.login" || header.AndroidID != "android-id" {
 			serverDone <- errUnexpected("header", header)
 			return
 		}
@@ -63,6 +65,7 @@ func TestClientSendDispatchesResponse(t *testing.T) {
 	client := NewClient(ClientOptions{
 		Addr:      listener.Addr().String(),
 		Sequence:  0x10000,
+		AppID:     537253687,
 		AndroidID: "android-id",
 		Reserve: func(ctx context.Context, command string, payload []byte, sequence int32) ([]byte, error) {
 			if command != "wtlogin.login" || sequence != 0x10000 || !bytes.Equal(payload, []byte{0x0a, 0x0b}) {
@@ -80,6 +83,8 @@ func TestClientSendDispatchesResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("client received sso response seq=%d ret=%d cmd=%s response=%x extra=%q",
+		resp.Sequence, resp.RetCode, resp.Command, resp.Response, resp.Extra)
 	if resp.Sequence != 0x10000 || resp.Command != "wtlogin.login" || !bytes.Equal(resp.Response, []byte{0xca, 0xfe}) {
 		t.Fatalf("response = %+v payload=%x", resp, resp.Response)
 	}

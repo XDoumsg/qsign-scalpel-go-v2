@@ -58,30 +58,12 @@ func DetectMemcpy(data []byte) *DetectionResult {
 		interval[i] ^= key
 	}
 	bytes := append([]byte(nil), interval[checkValIndex:checkValIndex+length]...)
-	normalizeMemcpyDetectionMask(bytes)
 	return &DetectionResult{
 		Type:     "qsign/internal/jni.DetectionResult",
 		CheckVal: hex.EncodeToString(data),
 		XorVal:   hex.EncodeToString(interval),
 		MaskVal:  hex.EncodeToString(bytes),
 		BitVal:   hex.EncodeToString(bytes),
-	}
-}
-
-func normalizeMemcpyDetectionMask(mask []byte) {
-	// These bits are emulator/loader artifacts documented in
-	// KQUnidbg/QSEC_MASK_BIT_DETECTION.md, not target-side signal.
-	if len(mask) > 4 {
-		mask[4] &^= 0x01
-	}
-	if len(mask) > 7 {
-		mask[7] |= 0xd0
-	}
-	if len(mask) > 10 {
-		mask[10] &^= 0x04
-	}
-	if len(mask) > 12 {
-		mask[12] &^= 0x10
 	}
 }
 
