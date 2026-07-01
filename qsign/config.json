@@ -1,0 +1,74 @@
+{
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8082
+  },
+  "key": "114514",
+  "auto_register": true,
+  "share_token": true,
+  "max_session_count": 30,
+  "session_max_age_seconds": 2700,
+  "session_idle_timeout_seconds": 600,
+  "session_rotation_concurrency_limit": 2,
+  "sign_concurrency_limit": 8,
+  "unidbg": {
+    "hypervisor": false,
+    "unicorn": true,
+    "dynarmic": false,
+    "debug": false
+  },
+  "common_files": "library/common",
+  "init_version": "9.1.55",
+  "protocols": [
+    {
+      "version": "9.1.55",
+      "path": "library/9.1.55",
+      "count": 1,
+      "qua": "V1_AND_SQ_9.1.55_9218_YYB_D",
+      "code": "9218",
+      "appid": 537272835,
+      "package_name": "com.tencent.mobileqq",
+      "enable": true
+    },
+    {
+      "version": "9.1.35",
+      "path": "library/9.1.35",
+      "count": 1,
+      "qua": "V1_AND_SQ_9.1.35_8032_YYB_D",
+      "code": "8032",
+      "appid": 537265576,
+      "package_name": "com.tencent.mobileqq",
+      "enable": true
+    },
+    {
+      "version": "9.1.25",
+      "path": "library/9.1.25",
+      "count": 1,
+      "qua": "V1_AND_SQ_9.1.25_8368_YYB_D",
+      "code": "8032",
+      "appid": 537260030,
+      "package_name": "com.tencent.mobileqq",
+      "enable": true
+    },
+    {
+      "version": "9.1.16",
+      "path": "library/9.1.16",
+      "count": 1,
+      "qua": "V1_AND_SQ_9.1.16_8032_YYB_D",
+      "code": "8032",
+      "appid": 537253687,
+      "package_name": "com.tencent.mobileqq",
+      "enable": true
+    },
+    {
+      "version": "9.0.81",
+      "path": "library/9.0.81",
+      "count": 1,
+      "qua": "V1_AND_SQ_9.0.81_8032_YYB_D",
+      "code": "8032",
+      "appid": 537253687,
+      "package_name": "com.tencent.mobileqq",
+      "enable": true
+    }
+  ]
+}

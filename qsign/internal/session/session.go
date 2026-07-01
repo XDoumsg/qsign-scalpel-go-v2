@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
+	"time"
 
 	"qsign/internal/channel"
 	"qsign/internal/config"
@@ -18,6 +20,11 @@ import (
 
 var ErrClosed = errors.New("session closed")
 
+var (
+	sessionBorrowTimeout = 60 * time.Second
+	sessionTaskTimeout   = 10 * time.Second
+)
+
 type Options struct {
 	RepoRoot   string
 	Config     *config.Config
@@ -28,6 +35,11 @@ type Options struct {
 	Epoch      int64
 	RandomSeed string
 	UID        int32
+	PID        int
+	PPID       int
+	InitSlices int
+	PreSlices  int
+	PostSlices int
 	Trace      *tracejson.Sink
 }
 
@@ -36,7 +48,7 @@ type Session struct {
 	Runtime *runtime.QSecRuntime
 	signer  Signer
 	serial  chan struct{}
-	closed  bool
+	closed  atomic.Bool
 }
 
 type Signer func(ctx context.Context, req sign.Request) (*sign.Result, error)
@@ -74,6 +86,11 @@ func New(ctx context.Context, opts Options) (*Session, error) {
 		Epoch:      opts.Epoch,
 		RandomSeed: opts.RandomSeed,
 		UID:        opts.UID,
+		PID:        opts.PID,
+		PPID:       opts.PPID,
+		InitSlices: opts.InitSlices,
+		PreSlices:  opts.PreSlices,
+		PostSlices: opts.PostSlices,
 		Trace:      opts.Trace,
 	})
 	if err != nil {
@@ -94,6 +111,11 @@ func New(ctx context.Context, opts Options) (*Session, error) {
 func (s *Session) Sign(ctx context.Context, req sign.Request) (*sign.Result, error) {
 	var result *sign.Result
 	err := s.withSerial(ctx, func() error {
+		if s.signer != nil {
+			var err error
+			result, err = s.signer(ctx, RequestWithDefaults(s.Env, req))
+			return err
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -110,6 +132,9 @@ func (s *Session) Sign(ctx context.Context, req sign.Request) (*sign.Result, err
 func (s *Session) ExchangeClient(opts exchange.ClientOptions) *exchange.Client {
 	if opts.AndroidID == "" && s != nil {
 		opts.AndroidID = s.Env.AndroidID
+	}
+	if opts.AppID == 0 && s != nil {
+		opts.AppID = int32(s.Env.AppID())
 	}
 	if opts.Reserve == nil {
 		opts.Reserve = s.ReserveBuilder("")
@@ -144,6 +169,9 @@ func (s *Session) ReserveBuilder(uin string) exchange.ReserveBuilder {
 
 func (s *Session) SetEnv(ctx context.Context, envData env.Data) error {
 	return s.withSerial(ctx, func() error {
+		if sameEnv(s.Env, envData) {
+			return nil
+		}
 		s.Env = envData
 		if s.Runtime != nil {
 			if err := s.Runtime.ChangeUin(envData); err != nil {
@@ -152,6 +180,15 @@ func (s *Session) SetEnv(ctx context.Context, envData env.Data) error {
 		}
 		return nil
 	})
+}
+
+func sameEnv(a, b env.Data) bool {
+	return a.UIN == b.UIN &&
+		a.AndroidID == b.AndroidID &&
+		a.GUID == b.GUID &&
+		a.Qimei36 == b.Qimei36 &&
+		a.Protocol.Version == b.Protocol.Version &&
+		a.Protocol.AppID == b.Protocol.AppID
 }
 
 func (s *Session) Energy(ctx context.Context, req qq.EnergyRequest) ([]byte, error) {
@@ -359,11 +396,32 @@ func (s *Session) Packets() []channel.SsoPacket {
 	return out
 }
 
+func (s *Session) ClearPackets() {
+	if s == nil || s.Runtime == nil || s.Runtime.Global == nil {
+		return
+	}
+	s.Runtime.Global.ClearPackets()
+}
+
+func (s *Session) SetPackets(packets []channel.SsoPacket) {
+	if s == nil || s.Runtime == nil || s.Runtime.Global == nil {
+		return
+	}
+	s.Runtime.Global.SetPackets(packets)
+}
+
 func (s *Session) Globals() map[string]any {
 	if s == nil || s.Runtime == nil || s.Runtime.Global == nil {
 		return nil
 	}
 	return s.Runtime.Global.Snapshot()
+}
+
+func (s *Session) GlobalValue(key string) (any, bool) {
+	if s == nil || s.Runtime == nil || s.Runtime.Global == nil {
+		return nil, false
+	}
+	return s.Runtime.Global.Get(key)
 }
 
 func (s *Session) Close() error {
@@ -374,25 +432,45 @@ func (s *Session) Close() error {
 		return err
 	}
 	defer s.release()
-	if s.closed {
-		return nil
+	return s.closeLocked()
+}
+
+func (s *Session) CloseIfIdle() (bool, error) {
+	if s == nil {
+		return false, nil
 	}
-	s.closed = true
-	if s.Runtime == nil {
-		return nil
+	if s.serial == nil {
+		s.serial = make(chan struct{}, 1)
 	}
-	return s.Runtime.Close()
+	select {
+	case s.serial <- struct{}{}:
+	default:
+		return false, nil
+	}
+	defer s.release()
+	if s.closed.Load() {
+		return true, nil
+	}
+	return true, s.closeLocked()
 }
 
 func (s *Session) withSerial(ctx context.Context, fn func() error) error {
 	if s == nil {
 		return ErrClosed
 	}
-	if err := s.acquire(ctx); err != nil {
+	borrowCtx := ctx
+	var cancel context.CancelFunc
+	if sessionBorrowTimeout > 0 {
+		borrowCtx, cancel = context.WithTimeout(ctx, sessionBorrowTimeout)
+	}
+	if cancel != nil {
+		defer cancel()
+	}
+	if err := s.acquire(borrowCtx); err != nil {
 		return err
 	}
 	defer s.release()
-	if s.closed {
+	if s.closed.Load() {
 		return ErrClosed
 	}
 	select {
@@ -400,7 +478,41 @@ func (s *Session) withSerial(ctx context.Context, fn func() error) error {
 		return ctx.Err()
 	default:
 	}
-	return fn()
+	if sessionTaskTimeout <= 0 {
+		return fn()
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- fn()
+	}()
+	timer := time.NewTimer(sessionTaskTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		_ = s.closeLocked()
+		return context.DeadlineExceeded
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			_ = s.closeLocked()
+		}
+		return ctx.Err()
+	}
+}
+
+func (s *Session) closeLocked() error {
+	if s == nil || !s.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	if s.Runtime == nil {
+		return nil
+	}
+	return s.Runtime.Close()
+}
+
+func (s *Session) IsClosed() bool {
+	return s == nil || s.closed.Load()
 }
 
 func (s *Session) acquire(ctx context.Context) error {

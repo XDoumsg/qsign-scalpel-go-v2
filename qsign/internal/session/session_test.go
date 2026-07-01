@@ -5,8 +5,11 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,6 +64,78 @@ func TestSessionSignHonorsCanceledContext(t *testing.T) {
 	_, err := sess.Sign(ctx, sign.Request{})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestSessionBorrowTimesOut(t *testing.T) {
+	oldBorrowTimeout := sessionBorrowTimeout
+	defer func() { sessionBorrowTimeout = oldBorrowTimeout }()
+	sessionBorrowTimeout = 20 * time.Millisecond
+
+	sess := NewSkeleton(env.Data{Protocol: config.Protocol{Qua: "test-qua"}})
+	if err := sess.acquire(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer sess.release()
+
+	start := time.Now()
+	_, err := sess.Sign(context.Background(), sign.Request{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context deadline exceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed < sessionBorrowTimeout {
+		t.Fatalf("elapsed = %s, want at least borrow timeout", elapsed)
+	}
+}
+
+func TestSessionTaskTimeoutClosesSession(t *testing.T) {
+	oldTaskTimeout := sessionTaskTimeout
+	defer func() { sessionTaskTimeout = oldTaskTimeout }()
+	sessionTaskTimeout = 20 * time.Millisecond
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	sess := NewSkeleton(env.Data{Protocol: config.Protocol{Qua: "test-qua"}})
+	sess.signer = func(ctx context.Context, req sign.Request) (*sign.Result, error) {
+		close(started)
+		<-release
+		return &sign.Result{Sign: []byte{0x01}}, nil
+	}
+	defer close(release)
+
+	_, err := sess.Sign(context.Background(), sign.Request{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context deadline exceeded", err)
+	}
+	select {
+	case <-started:
+	default:
+		t.Fatal("signer did not start")
+	}
+	if !sess.IsClosed() {
+		t.Fatal("expected timed-out session to be closed")
+	}
+}
+
+func TestSessionCloseIfIdleSkipsBusySession(t *testing.T) {
+	sess := NewSkeleton(env.Data{Protocol: config.Protocol{Qua: "test-qua"}})
+	if err := sess.acquire(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	closed, err := sess.CloseIfIdle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closed {
+		t.Fatal("expected busy session to stay open")
+	}
+	sess.release()
+	closed, err = sess.CloseIfIdle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !closed {
+		t.Fatal("expected idle session to close")
 	}
 }
 
@@ -147,6 +222,9 @@ func TestSessionExchangeClientUsesEnvAndReserveBuilder(t *testing.T) {
 	sess := NewSkeleton(env.Data{
 		UIN:       10086,
 		AndroidID: "android-a",
+		Protocol: config.Protocol{
+			AppID: 537253687,
+		},
 	})
 	sess.signer = func(_ context.Context, req sign.Request) (*sign.Result, error) {
 		if req.Cmd != "wtlogin.login" || req.Seq != 0x10000 || req.UIN != "10086" || !bytes.Equal(req.Buffer, []byte{0x0a, 0x0b}) {
@@ -182,7 +260,9 @@ func TestSessionExchangeClientUsesEnvAndReserveBuilder(t *testing.T) {
 			serverDone <- err
 			return
 		}
-		if header.AppID != exchange.DefaultAppID || header.AndroidID != "android-a" || header.Command != "wtlogin.login" {
+		t.Logf("server received session exchange request seq=%d appID=%d cmd=%s androidID=%s payload=%x reserve=%x",
+			header.Sequence, header.AppID, header.Command, header.AndroidID, payload, header.Reserve)
+		if header.AppID != 537253687 || header.AndroidID != "android-a" || header.Command != "wtlogin.login" {
 			serverDone <- unexpectedTestError{"header", header}
 			return
 		}
@@ -224,6 +304,8 @@ func TestSessionExchangeClientUsesEnvAndReserveBuilder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("session exchange received response seq=%d ret=%d cmd=%s response=%x extra=%q",
+		resp.Sequence, resp.RetCode, resp.Command, resp.Response, resp.Extra)
 	if resp.Sequence != 0x10000 || !bytes.Equal(resp.Response, []byte{0xca, 0xfe}) {
 		t.Fatalf("response = %+v payload=%x", resp, resp.Response)
 	}
@@ -291,7 +373,7 @@ func TestManagerRegisterTracksUIN(t *testing.T) {
 	}
 }
 
-func TestManagerShareTokenReusesVersionSessionAndUpdatesEnv(t *testing.T) {
+func TestManagerShareTokenReusesQQVersionSessionAndUpdatesEnv(t *testing.T) {
 	manager := newTestManager(t, true, true)
 	first, err := manager.Fetch(context.Background(), env.Data{
 		UIN:       10086,
@@ -302,7 +384,7 @@ func TestManagerShareTokenReusesVersionSessionAndUpdatesEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	second, err := manager.Fetch(context.Background(), env.Data{
-		UIN:       10087,
+		UIN:       10086,
 		AndroidID: "android-b",
 		GUID:      "guid-b",
 		Qimei36:   "qimei-b",
@@ -311,14 +393,86 @@ func TestManagerShareTokenReusesVersionSessionAndUpdatesEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	if first != second {
-		t.Fatal("expected shared session for same version")
+		t.Fatal("expected shared session for same QQ and version")
 	}
-	if second.Env.UIN != 10087 || second.Env.AndroidID != "android-b" || second.Env.GUID != "guid-b" {
+	if second.Env.UIN != 10086 || second.Env.AndroidID != "android-b" || second.Env.GUID != "guid-b" {
 		t.Fatalf("env not updated: %+v", second.Env)
 	}
 	globals := second.Globals()
-	if globals["uin"] != "10087" || globals["guid"] != "guid-b" || globals["qimei36"] != "qimei-b" {
+	if globals["uin"] != "10086" || globals["guid"] != "guid-b" || globals["qimei36"] != "qimei-b" {
 		t.Fatalf("globals not updated: %+v", globals)
+	}
+}
+
+func TestManagerShareTokenSplitsSessionsByQQAndVersion(t *testing.T) {
+	cfg := &config.Config{
+		InitVersion:  "9.1.16",
+		AutoRegister: true,
+		ShareToken:   true,
+		Protocols: []config.Protocol{{
+			Version: "9.1.16",
+			Path:    "library/9.1.16",
+			Qua:     "V1_AND_SQ_9.1.16_8032_YYB_D",
+			Count:   1,
+		}, {
+			Version: "9.1.35",
+			Path:    "library/9.1.35",
+			Qua:     "V1_AND_SQ_9.1.35_8032_YYB_D",
+			Count:   1,
+		}},
+	}
+	manager, err := NewManager(ManagerOptions{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created int
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		created++
+		return newSignedSkeleton(opts.Env), nil
+	}
+	first, err := manager.Fetch(context.Background(), env.Data{
+		UIN:       10086,
+		AndroidID: "android-a",
+		GUID:      "guid-a",
+	}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameQQVersion, err := manager.Fetch(context.Background(), env.Data{
+		UIN:       10086,
+		AndroidID: "android-b",
+		GUID:      "guid-b",
+	}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherQQ, err := manager.Fetch(context.Background(), env.Data{
+		UIN:       10087,
+		AndroidID: "android-c",
+		GUID:      "guid-c",
+	}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherVersion, err := manager.Fetch(context.Background(), env.Data{
+		UIN:       10086,
+		AndroidID: "android-d",
+		GUID:      "guid-d",
+	}, "9.1.35")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sameQQVersion != first {
+		t.Fatal("expected same QQ and same version to reuse the session")
+	}
+	if otherQQ == first {
+		t.Fatal("expected a different QQ to use a different session")
+	}
+	if otherVersion == first {
+		t.Fatal("expected a different version to use a different session")
+	}
+	if created != 3 {
+		t.Fatalf("created = %d, want 3", created)
 	}
 }
 
@@ -373,7 +527,7 @@ func TestManagerShareTokenUsesProtocolCountPool(t *testing.T) {
 	}
 	var created []*Session
 	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
-		sess := NewSkeleton(opts.Env)
+		sess := newSignedSkeleton(opts.Env)
 		created = append(created, sess)
 		return sess, nil
 	}
@@ -386,7 +540,7 @@ func TestManagerShareTokenUsesProtocolCountPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	second, err := manager.Fetch(context.Background(), env.Data{
-		UIN:       10087,
+		UIN:       10086,
 		AndroidID: "android-b",
 		GUID:      "guid-b",
 	}, "9.1.16")
@@ -394,7 +548,7 @@ func TestManagerShareTokenUsesProtocolCountPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	third, err := manager.Fetch(context.Background(), env.Data{
-		UIN:       10088,
+		UIN:       10086,
 		AndroidID: "android-c",
 		GUID:      "guid-c",
 	}, "9.1.16")
@@ -402,7 +556,7 @@ func TestManagerShareTokenUsesProtocolCountPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	fourth, err := manager.Fetch(context.Background(), env.Data{
-		UIN:       10089,
+		UIN:       10086,
 		AndroidID: "android-d",
 		GUID:      "guid-d",
 	}, "9.1.16")
@@ -417,6 +571,478 @@ func TestManagerShareTokenUsesProtocolCountPool(t *testing.T) {
 	}
 	if fourth != first {
 		t.Fatal("expected round-robin to wrap to the first pooled session")
+	}
+}
+
+func TestManagerAddWorkerExpandsWorkerVersionPool(t *testing.T) {
+	manager := newTestManager(t, true, true)
+	var created []*Session
+	var createdMu sync.Mutex
+	var warmed int
+	var warmedMu sync.Mutex
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		sess := NewSkeleton(opts.Env)
+		sess.signer = func(context.Context, sign.Request) (*sign.Result, error) {
+			warmedMu.Lock()
+			warmed++
+			warmedMu.Unlock()
+			return &sign.Result{Sign: []byte{0x01}}, nil
+		}
+		createdMu.Lock()
+		created = append(created, sess)
+		createdMu.Unlock()
+		return sess, nil
+	}
+	total, err := manager.AddWorker(context.Background(), "9.1.16", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createdMu.Lock()
+	createdCount := len(created)
+	createdMu.Unlock()
+	if total != 2 || createdCount != 2 {
+		t.Fatalf("total=%d created=%d", total, createdCount)
+	}
+	warmedMu.Lock()
+	warmedCount := warmed
+	warmedMu.Unlock()
+	if warmedCount != 2 {
+		t.Fatalf("warmed sessions = %d, want 2", warmedCount)
+	}
+	if workerCount, err := manager.WorkerCount("9.1.16"); err != nil || workerCount != 2 {
+		t.Fatalf("worker count=%d err=%v, want 2", workerCount, err)
+	}
+	createdMu.Lock()
+	createdCount = len(created)
+	createdMu.Unlock()
+	if createdCount != 2 {
+		t.Fatalf("AddWorker should only create requested workers, created=%d", createdCount)
+	}
+}
+
+func TestManagerAddWorkerCreatesWorkersConcurrently(t *testing.T) {
+	manager := newTestManager(t, true, true)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startedCount atomic.Int32
+	manager.newSession = func(ctx context.Context, opts Options) (*Session, error) {
+		if startedCount.Add(1) == 3 {
+			close(started)
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return newSignedSkeleton(opts.Env), nil
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		total, err := manager.AddWorker(context.Background(), "9.1.16", 3)
+		if err == nil && total != 3 {
+			err = fmt.Errorf("total=%d, want 3", total)
+		}
+		done <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatalf("started workers = %d, want 3 concurrent starts", startedCount.Load())
+	}
+	close(release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("AddWorker did not finish")
+	}
+}
+
+func TestManagerReapsIdleSessions(t *testing.T) {
+	manager := newTestManager(t, true, false)
+	manager.idleTTL = time.Second
+	var created int
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		created++
+		return newSignedSkeleton(opts.Env), nil
+	}
+	first, err := manager.Fetch(context.Background(), env.Data{
+		UIN:       10086,
+		AndroidID: "android-a",
+		GUID:      "guid-a",
+	}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !manager.Contains(10086) {
+		t.Fatal("expected uin registered before reap")
+	}
+	if removed := manager.reapIdle(time.Now().Add(2 * time.Second)); removed != 1 {
+		t.Fatalf("removed = %d, want 1", removed)
+	}
+	if manager.Contains(10086) {
+		t.Fatal("expected uin registration removed after idle reap")
+	}
+	second, err := manager.Fetch(context.Background(), env.Data{
+		UIN:       10086,
+		AndroidID: "android-a",
+		GUID:      "guid-a",
+	}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second || created != 2 {
+		t.Fatalf("expected a new session after reap, created=%d", created)
+	}
+}
+
+func TestManagerRecreatesClosedSession(t *testing.T) {
+	manager := newTestManager(t, true, true)
+	var created int
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		created++
+		return newSignedSkeleton(opts.Env), nil
+	}
+	first, err := manager.Fetch(context.Background(), env.Data{
+		UIN:       10086,
+		AndroidID: "android-a",
+		GUID:      "guid-a",
+	}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := manager.Fetch(context.Background(), env.Data{
+		UIN:       10086,
+		AndroidID: "android-a",
+		GUID:      "guid-a",
+	}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second == first {
+		t.Fatal("expected manager to recreate closed session")
+	}
+	if created != 2 {
+		t.Fatalf("created = %d, want 2", created)
+	}
+}
+
+func TestManagerConcurrentFetchCreatesQQVersionPoolOnce(t *testing.T) {
+	cfg := &config.Config{
+		InitVersion:  "9.1.16",
+		AutoRegister: true,
+		ShareToken:   true,
+		Protocols: []config.Protocol{{
+			Version: "9.1.16",
+			Path:    "library/9.1.16",
+			Qua:     "V1_AND_SQ_9.1.16_8032_YYB_D",
+			Count:   2,
+		}},
+	}
+	manager, err := NewManager(ManagerOptions{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	created := 0
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		mu.Lock()
+		created++
+		mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+		return newSignedSkeleton(opts.Env), nil
+	}
+
+	const callers = 4
+	errs := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		go func(i int) {
+			_, err := manager.Fetch(context.Background(), env.Data{
+				UIN:       10086,
+				AndroidID: fmt.Sprintf("android-%d", i),
+				GUID:      fmt.Sprintf("guid-%d", i),
+			}, "9.1.16")
+			errs <- err
+		}(i)
+	}
+	for i := 0; i < callers; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if created != 2 {
+		t.Fatalf("created = %d, want one QQ+version pool of 2", created)
+	}
+}
+
+func TestManagerHonorsMaxSessionCount(t *testing.T) {
+	cfg := &config.Config{
+		InitVersion:     "9.1.16",
+		AutoRegister:    true,
+		ShareToken:      true,
+		MaxSessionCount: 1,
+		Protocols: []config.Protocol{{
+			Version: "9.1.16",
+			Path:    "library/9.1.16",
+			Qua:     "V1_AND_SQ_9.1.16_8032_YYB_D",
+			Count:   1,
+		}},
+	}
+	manager, err := NewManager(ManagerOptions{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		return newSignedSkeleton(opts.Env), nil
+	}
+	if _, err := manager.Fetch(context.Background(), env.Data{UIN: 10086, AndroidID: "android-a", GUID: "guid-a"}, "9.1.16"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.AddWorker(context.Background(), "9.1.16", 1); err == nil {
+		t.Fatal("expected max session count error")
+	}
+}
+
+func TestManagerReplacesExpiredSessionWhenIdle(t *testing.T) {
+	cfg := &config.Config{
+		InitVersion:          "9.1.16",
+		AutoRegister:         true,
+		ShareToken:           true,
+		SessionMaxAgeSeconds: 1,
+		Protocols: []config.Protocol{{
+			Version: "9.1.16",
+			Path:    "library/9.1.16",
+			Qua:     "V1_AND_SQ_9.1.16_8032_YYB_D",
+			Count:   1,
+		}},
+	}
+	manager, err := NewManager(ManagerOptions{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created int
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		created++
+		return newSignedSkeleton(opts.Env), nil
+	}
+	first, err := manager.Fetch(context.Background(), env.Data{UIN: 10086, AndroidID: "android-a", GUID: "guid-a"}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.mu.Lock()
+	if list := manager.sessions[key{UIN: 10086, Version: "9.1.16"}]; len(list) > 0 {
+		list[0].lastUsed = time.Now().Add(-2 * time.Second)
+	}
+	manager.mu.Unlock()
+	second, err := manager.Fetch(context.Background(), env.Data{UIN: 10086, AndroidID: "android-a", GUID: "guid-a"}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second != first {
+		t.Fatal("expected expired session to stay available during background rotation")
+	}
+	time.Sleep(100 * time.Millisecond)
+	third, err := manager.Fetch(context.Background(), env.Data{UIN: 10086, AndroidID: "android-a", GUID: "guid-a"}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third == first {
+		t.Fatal("expected background rotation to replace the session")
+	}
+	if created != 2 {
+		t.Fatalf("created = %d, want 2", created)
+	}
+}
+
+func TestManagerRotatesExpiredSessionInBackground(t *testing.T) {
+	cfg := &config.Config{
+		InitVersion:          "9.1.16",
+		AutoRegister:         true,
+		ShareToken:           true,
+		SessionMaxAgeSeconds: 1,
+		Protocols: []config.Protocol{{
+			Version: "9.1.16",
+			Path:    "library/9.1.16",
+			Qua:     "V1_AND_SQ_9.1.16_8032_YYB_D",
+			Count:   1,
+		}},
+	}
+	manager, err := NewManager(ManagerOptions{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created atomic.Int32
+	releaseReplacement := make(chan struct{})
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		if created.Add(1) == 1 {
+			return newSignedSkeleton(opts.Env), nil
+		}
+		select {
+		case <-releaseReplacement:
+		case <-time.After(2 * time.Second):
+			return nil, fmt.Errorf("replacement session creation timed out")
+		}
+		return newSignedSkeleton(opts.Env), nil
+	}
+
+	first, err := manager.Fetch(context.Background(), env.Data{UIN: 10086, AndroidID: "android-a", GUID: "guid-a"}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.mu.Lock()
+	if list := manager.sessions[key{UIN: 10086, Version: "9.1.16"}]; len(list) > 0 {
+		list[0].lastUsed = time.Now().Add(-2 * time.Second)
+	}
+	manager.mu.Unlock()
+
+	done := make(chan struct{})
+	var second *Session
+	var secondErr error
+	start := time.Now()
+	go func() {
+		second, secondErr = manager.Fetch(context.Background(), env.Data{UIN: 10086, AndroidID: "android-a", GUID: "guid-a"}, "9.1.16")
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("expired fetch should return old session before replacement finishes")
+	}
+	if secondErr != nil {
+		t.Fatal(secondErr)
+	}
+	if second != first {
+		t.Fatal("expected expired fetch to return existing session while replacement runs")
+	}
+	if time.Since(start) > 200*time.Millisecond {
+		t.Fatal("expired fetch took too long")
+	}
+
+	close(releaseReplacement)
+	time.Sleep(100 * time.Millisecond)
+
+	third, err := manager.Fetch(context.Background(), env.Data{UIN: 10086, AndroidID: "android-a", GUID: "guid-a"}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third == first {
+		t.Fatal("expected background replacement to swap in a new session")
+	}
+	if created.Load() != 2 {
+		t.Fatalf("created = %d, want 2", created.Load())
+	}
+}
+
+func TestManagerRotationConcurrencyLimitSerializesBackgroundReplacements(t *testing.T) {
+	cfg := &config.Config{
+		InitVersion:                     "9.1.16",
+		AutoRegister:                    true,
+		ShareToken:                      true,
+		SessionMaxAgeSeconds:            1,
+		SessionRotationConcurrencyLimit: 1,
+		Protocols: []config.Protocol{{
+			Version: "9.1.16",
+			Path:    "library/9.1.16",
+			Qua:     "V1_AND_SQ_9.1.16_8032_YYB_D",
+			Count:   1,
+		}, {
+			Version: "9.1.35",
+			Path:    "library/9.1.35",
+			Qua:     "V1_AND_SQ_9.1.35_8032_YYB_D",
+			Count:   1,
+		}},
+	}
+	manager, err := NewManager(ManagerOptions{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var created atomic.Int32
+	var rotating atomic.Int32
+	releaseFirst := make(chan struct{})
+	releaseSecond := make(chan struct{})
+	firstStarted := make(chan struct{})
+	secondStarted := make(chan struct{})
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		if created.Add(1) <= 2 {
+			return newSignedSkeleton(opts.Env), nil
+		}
+		switch rotating.Add(1) {
+		case 1:
+			close(firstStarted)
+			<-releaseFirst
+			return newSignedSkeleton(opts.Env), nil
+		default:
+			close(secondStarted)
+			<-releaseSecond
+			return newSignedSkeleton(opts.Env), nil
+		}
+	}
+
+	if _, err := manager.Fetch(context.Background(), env.Data{UIN: 10086, AndroidID: "android-a", GUID: "guid-a"}, "9.1.16"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Fetch(context.Background(), env.Data{UIN: 10087, AndroidID: "android-b", GUID: "guid-b"}, "9.1.35"); err != nil {
+		t.Fatal(err)
+	}
+	manager.mu.Lock()
+	if list := manager.sessions[key{UIN: 10086, Version: "9.1.16"}]; len(list) > 0 {
+		list[0].lastUsed = time.Now().Add(-2 * time.Second)
+	}
+	if list := manager.sessions[key{UIN: 10087, Version: "9.1.35"}]; len(list) > 0 {
+		list[0].lastUsed = time.Now().Add(-2 * time.Second)
+	}
+	manager.mu.Unlock()
+
+	firstDone := make(chan struct{})
+	secondDone := make(chan struct{})
+	go func() {
+		_, _ = manager.Fetch(context.Background(), env.Data{UIN: 10086, AndroidID: "android-a", GUID: "guid-a"}, "9.1.16")
+		close(firstDone)
+	}()
+	select {
+	case <-firstStarted:
+	case <-time.After(time.Second):
+		t.Fatal("first replacement did not start")
+	}
+	go func() {
+		_, _ = manager.Fetch(context.Background(), env.Data{UIN: 10087, AndroidID: "android-b", GUID: "guid-b"}, "9.1.35")
+		close(secondDone)
+	}()
+	select {
+	case <-secondStarted:
+		t.Fatal("second replacement should wait for the rotation slot")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(releaseFirst)
+	select {
+	case <-secondStarted:
+	case <-time.After(time.Second):
+		t.Fatal("second replacement did not start after slot freed")
+	}
+	close(releaseSecond)
+	select {
+	case <-firstDone:
+	case <-time.After(time.Second):
+		t.Fatal("first fetch did not finish")
+	}
+	select {
+	case <-secondDone:
+	case <-time.After(time.Second):
+		t.Fatal("second fetch did not finish")
+	}
+	if rotating.Load() != 2 {
+		t.Fatalf("rotating = %d, want 2", rotating.Load())
 	}
 }
 
@@ -440,9 +1066,17 @@ func newTestManager(t *testing.T, autoRegister bool, shareToken bool) *Manager {
 		t.Fatal(err)
 	}
 	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
-		return NewSkeleton(opts.Env), nil
+		return newSignedSkeleton(opts.Env), nil
 	}
 	return manager
+}
+
+func newSignedSkeleton(envData env.Data) *Session {
+	sess := NewSkeleton(envData)
+	sess.signer = func(context.Context, sign.Request) (*sign.Result, error) {
+		return &sign.Result{Sign: []byte{0x01}}, nil
+	}
+	return sess
 }
 
 func readTestFrame(conn net.Conn) ([]byte, error) {
