@@ -55,6 +55,13 @@ type Session struct {
 
 type Signer func(ctx context.Context, req sign.Request) (*sign.Result, error)
 
+func (s *Session) IsBusy() bool {
+	if s == nil || s.serial == nil {
+		return false
+	}
+	return len(s.serial) > 0
+}
+
 func NewSkeleton(envData env.Data) *Session {
 	return &Session{
 		Env:     envData,

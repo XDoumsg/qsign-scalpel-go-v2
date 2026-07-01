@@ -4,6 +4,14 @@
     "port": 8088
   },
   "key": "114514",
+  "stats": {
+    "enable": true,
+    "path": "stats.sqlite",
+    "retention_days": 14,
+    "flush_interval_seconds": 5,
+    "max_db_size_mb": 64,
+    "include_health": false
+  },
   "auto_register": true,
   "share_token": true,
   "max_session_count": 30,
@@ -19,6 +27,7 @@
   },
   "common_files": "library/common",
   "init_version": "9.1.55",
+  "allowed_versions": ["9.1.55", "9.1.35", "9.1.25", "9.1.16", "9.0.81", "8.9.68"],
   "protocols": [
     {
       "version": "9.1.55",
@@ -67,6 +76,16 @@
       "qua": "V1_AND_SQ_9.0.81_8032_YYB_D",
       "code": "8032",
       "appid": 537253687,
+      "package_name": "com.tencent.mobileqq",
+      "enable": true
+    },
+    {
+      "version": "8.9.68",
+      "path": "library/9.0.1_Watch",
+      "count": 1,
+      "qua": "V1_AND_SQ_8.9.68_0_RDM_B",
+      "code": "0",
+      "appid": 537214131,
       "package_name": "com.tencent.mobileqq",
       "enable": true
     }

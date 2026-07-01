@@ -13,6 +13,7 @@ type Config struct {
 	Unidbg                          UnidbgConfig `json:"unidbg"`
 	CommonFiles                     string       `json:"common_files"`
 	InitVersion                     string       `json:"init_version"`
+	AllowedVersions                 []string     `json:"allowed_versions"`
 	Protocols                       []Protocol   `json:"protocols"`
 	ShareToken                      bool         `json:"share_token"`
 	AutoRegister                    bool         `json:"auto_register"`
@@ -21,6 +22,7 @@ type Config struct {
 	SessionIdleTimeoutSeconds       int          `json:"session_idle_timeout_seconds"`
 	SessionRotationConcurrencyLimit int          `json:"session_rotation_concurrency_limit"`
 	SignConcurrencyLimit            int          `json:"sign_concurrency_limit"`
+	Stats                           StatsConfig  `json:"stats"`
 }
 
 type ServerConfig struct {
@@ -33,6 +35,15 @@ type UnidbgConfig struct {
 	Unicorn    bool `json:"unicorn"`
 	Hypervisor bool `json:"hypervisor"`
 	Debug      bool `json:"debug"`
+}
+
+type StatsConfig struct {
+	Enable               bool   `json:"enable"`
+	Path                 string `json:"path"`
+	RetentionDays        int    `json:"retention_days"`
+	FlushIntervalSeconds int    `json:"flush_interval_seconds"`
+	MaxDBSizeMB          int    `json:"max_db_size_mb"`
+	IncludeHealth        bool   `json:"include_health"`
 }
 
 type Protocol struct {
@@ -71,12 +82,27 @@ func Load(path string) (*Config, error) {
 }
 
 func (c *Config) Protocol(version string) (Protocol, bool) {
+	if !c.VersionAllowed(version) {
+		return Protocol{}, false
+	}
 	for _, p := range c.Protocols {
 		if p.Version == version {
 			return p, true
 		}
 	}
 	return Protocol{}, false
+}
+
+func (c *Config) VersionAllowed(version string) bool {
+	if c == nil || len(c.AllowedVersions) == 0 {
+		return true
+	}
+	for _, allowed := range c.AllowedVersions {
+		if allowed == version {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Config) MustProtocol(version string) (Protocol, error) {

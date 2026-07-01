@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"qsign/internal/env"
 	"qsign/internal/profile"
 	"qsign/internal/session"
+	"qsign/internal/stats"
 )
 
 type Options struct {
@@ -29,6 +31,7 @@ type Options struct {
 type Instance struct {
 	server  *http.Server
 	manager *session.Manager
+	stats   *stats.Collector
 	done    chan error
 	addr    string
 	once    sync.Once
@@ -74,6 +77,14 @@ func Start(opts Options) (*Instance, error) {
 	apiServer.Sessions = manager
 	apiServer.Config = cfg
 	apiServer.APIKey = cfg.Key
+	statsCollector, err := stats.Open(stats.Options{Config: cfg.Stats, BaseDir: filepath.Dir(configPath)})
+	if err != nil {
+		_ = manager.Close()
+		return nil, fmt.Errorf("open stats: %w", err)
+	}
+	if statsCollector != nil {
+		apiServer.Stats = statsCollector
+	}
 
 	handler := apiServer.Handler()
 	if opts.Web {
@@ -92,6 +103,7 @@ func Start(opts Options) (*Instance, error) {
 	inst := &Instance{
 		server:  &http.Server{Handler: handler},
 		manager: manager,
+		stats:   statsCollector,
 		done:    make(chan error, 1),
 		addr:    ln.Addr().String(),
 	}
@@ -121,6 +133,11 @@ func (i *Instance) Stop(ctx context.Context) error {
 		err = i.server.Shutdown(ctx)
 		if err != nil {
 			_ = i.server.Close()
+		}
+		if i.stats != nil {
+			if closeErr := i.stats.Close(ctx); err == nil {
+				err = closeErr
+			}
 		}
 		if i.manager != nil {
 			if closeErr := i.manager.Close(); err == nil {

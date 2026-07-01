@@ -18,6 +18,7 @@ import (
 	"qsign/internal/qq"
 	"qsign/internal/session"
 	"qsign/internal/sign"
+	"qsign/internal/stats"
 )
 
 type fakeSession struct {
@@ -131,6 +132,7 @@ type fakeSessionController struct {
 	workers     map[string]int
 	contains    bool
 	registered  env.Data
+	status      session.Status
 }
 
 func (f *fakeSessionController) AddWorker(_ context.Context, version string, count int) (int, error) {
@@ -159,6 +161,10 @@ func (f *fakeSessionController) WorkerCount(version string) (int, error) {
 		return 0, nil
 	}
 	return f.workers[version], nil
+}
+
+func (f *fakeSessionController) Status() session.Status {
+	return f.status
 }
 
 func TestSessionControlRoutes(t *testing.T) {
@@ -226,6 +232,168 @@ func TestIndexReportsProtocolsAndWorkerCounts(t *testing.T) {
 	}
 }
 
+func TestSessionStatusRoute(t *testing.T) {
+	controller := &fakeSessionController{
+		status: session.Status{
+			Total:              2,
+			MaxSessionCount:    30,
+			RegisteredUINCount: 1,
+			Pools: []session.PoolStatus{{
+				UIN:     10086,
+				Version: "9.1.55",
+				Count:   2,
+				Idle:    1,
+				Busy:    1,
+			}},
+		},
+	}
+	server := New(func(context.Context, env.Data, string) (Session, error) {
+		return &fakeSession{}, nil
+	})
+	server.APIKey = "secret"
+	server.Sessions = controller
+
+	resp := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/session_status?key=secret", nil)
+	server.Handler().ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", resp.Code, resp.Body.String())
+	}
+	var out response
+	if err := json.Unmarshal(resp.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	data := out.Data.(map[string]any)
+	sessionData := data["session"].(map[string]any)
+	if sessionData["total"].(float64) != 2 || sessionData["max_session_count"].(float64) != 30 {
+		t.Fatalf("data = %+v", data)
+	}
+	pools := sessionData["pools"].([]any)
+	first := pools[0].(map[string]any)
+	if first["uin"].(float64) != 10086 || first["version"] != "9.1.55" || first["busy"].(float64) != 1 {
+		t.Fatalf("pool = %+v", first)
+	}
+
+	resp = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/sessions", nil)
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("missing key status=%d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestStatsRoutesAggregateRequests(t *testing.T) {
+	collector := newTestStatsCollector(t)
+	server := New(func(context.Context, env.Data, string) (Session, error) {
+		return &fakeSession{}, nil
+	})
+	server.APIKey = "secret"
+	server.Stats = collector
+
+	resp := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/sign", strings.NewReader(`{"key":"secret","uin":10086,"version":"9.1.55","cmd":"wtlogin.login","seq":1,"buffer":"0a0b"}`))
+	req.Header.Set("Content-Type", "application/json")
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("sign status=%d body=%s", resp.Code, resp.Body.String())
+	}
+
+	resp = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/stats?key=secret&route=/sign", nil)
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("stats status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var out response
+	if err := json.Unmarshal(resp.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	rows := out.Data.([]any)
+	if len(rows) != 1 {
+		t.Fatalf("stats rows = %+v", rows)
+	}
+	first := rows[0].(map[string]any)
+	if first["route"] != "/sign" || first["count"].(float64) != 1 || first["code"].(float64) != 0 {
+		t.Fatalf("stats row = %+v", first)
+	}
+
+	resp = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/stats/users?key=secret&uin=10086&version=9.1.55", nil)
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("user stats status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	out = response{}
+	if err := json.Unmarshal(resp.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	userRows := out.Data.([]any)
+	if len(userRows) != 1 {
+		t.Fatalf("user rows = %+v", userRows)
+	}
+	user := userRows[0].(map[string]any)
+	if user["uin"].(float64) != 10086 || user["version"] != "9.1.55" || user["route"] != "/sign" {
+		t.Fatalf("user row = %+v", user)
+	}
+}
+
+func TestStatsSkipsHealthByDefault(t *testing.T) {
+	collector := newTestStatsCollector(t)
+	server := New(func(context.Context, env.Data, string) (Session, error) {
+		return &fakeSession{}, nil
+	})
+	server.APIKey = "secret"
+	server.Stats = collector
+
+	resp := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("health status=%d body=%s", resp.Code, resp.Body.String())
+	}
+
+	resp = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/stats?key=secret&route=/health", nil)
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("stats status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var out response
+	if err := json.Unmarshal(resp.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if rows := out.Data.([]any); len(rows) != 0 {
+		t.Fatalf("health should not be tracked, rows=%+v", rows)
+	}
+}
+
+func TestStatsHTMLRoute(t *testing.T) {
+	collector := newTestStatsCollector(t)
+	server := New(func(context.Context, env.Data, string) (Session, error) {
+		return &fakeSession{}, nil
+	})
+	server.APIKey = "secret"
+	server.Stats = collector
+	collector.Record(stats.Record{Route: "/sign", Method: "POST", Status: 200, Code: 0, ElapsedMS: 12, UIN: 10086, Version: "9.1.55", HasUser: true})
+
+	resp := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/stats.html?key=secret&uin=10086&version=9.1.55&period=24h", nil)
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if !strings.Contains(resp.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("content-type=%q", resp.Header().Get("Content-Type"))
+	}
+	body := resp.Body.String()
+	for _, want := range []string{"QSign Stats", "/sign", "10086", "9.1.55", "request trend", "24h"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q in body=%s", want, body)
+		}
+	}
+}
+
 func TestRegisterRoute(t *testing.T) {
 	controller := &fakeSessionController{}
 	server := New(func(context.Context, env.Data, string) (Session, error) {
@@ -276,6 +444,29 @@ func TestRegisterRoute(t *testing.T) {
 	if resp.Code != http.StatusBadRequest || !strings.Contains(resp.Body.String(), "Lack of param qimei36") {
 		t.Fatalf("missing qimei36 status=%d body=%s", resp.Code, resp.Body.String())
 	}
+}
+
+func newTestStatsCollector(t *testing.T) *stats.Collector {
+	t.Helper()
+	collector, err := stats.Open(stats.Options{
+		Config: config.StatsConfig{
+			Enable:               true,
+			Path:                 "stats.sqlite",
+			RetentionDays:        14,
+			FlushIntervalSeconds: 3600,
+			MaxDBSizeMB:          64,
+		},
+		BaseDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := collector.Close(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	return collector
 }
 
 func TestRequestTimeoutParamOverridesServerDefault(t *testing.T) {

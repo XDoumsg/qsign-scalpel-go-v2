@@ -16,6 +16,7 @@ import (
 	"qsign/internal/env"
 	"qsign/internal/profile"
 	"qsign/internal/session"
+	"qsign/internal/stats"
 )
 
 func main() {
@@ -53,6 +54,14 @@ func main() {
 	server.Sessions = manager
 	server.Config = cfg
 	server.APIKey = cfg.Key
+	statsCollector, err := stats.Open(stats.Options{Config: cfg.Stats, BaseDir: filepath.Dir(*configPath), Logger: log.Default()})
+	if err != nil {
+		log.Fatalf("open stats: %v", err)
+	}
+	if statsCollector != nil {
+		defer statsCollector.Close(context.Background())
+		server.Stats = statsCollector
+	}
 
 	listenAddr := strings.TrimSpace(*addr)
 	if listenAddr == "" {

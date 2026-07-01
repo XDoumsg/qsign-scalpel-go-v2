@@ -8,6 +8,8 @@
 /dist/
 *.log
 *.tmp
+stats.sqlite*
+qsign/stats.sqlite*
 
 # editor / OS
 .DS_Store

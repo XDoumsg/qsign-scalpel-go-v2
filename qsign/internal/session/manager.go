@@ -78,6 +78,46 @@ type sessionReplacement struct {
 	old   *Session
 }
 
+type Status struct {
+	Total                    int          `json:"total"`
+	MaxSessionCount          int          `json:"max_session_count"`
+	IdleTimeoutSeconds       int64        `json:"session_idle_timeout_seconds"`
+	MaxAgeSeconds            int64        `json:"session_max_age_seconds"`
+	ShareToken               bool         `json:"share_token"`
+	RotationConcurrencyLimit int          `json:"session_rotation_concurrency_limit"`
+	CreatingPools            int          `json:"creating_pools"`
+	ReplacingPools           int          `json:"replacing_pools"`
+	RegisteredUINCount       int          `json:"registered_uin_count"`
+	Pools                    []PoolStatus `json:"pools"`
+}
+
+type PoolStatus struct {
+	UIN          int64           `json:"uin"`
+	AndroidID    string          `json:"android_id,omitempty"`
+	GUID         string          `json:"guid,omitempty"`
+	Version      string          `json:"version"`
+	Count        int             `json:"count"`
+	Idle         int             `json:"idle"`
+	Busy         int             `json:"busy"`
+	Closed       int             `json:"closed"`
+	Replacing    bool            `json:"replacing"`
+	NextIndex    int             `json:"next_index"`
+	LastUsedUnix int64           `json:"last_used_unix,omitempty"`
+	Sessions     []SessionStatus `json:"sessions"`
+}
+
+type SessionStatus struct {
+	Index               int    `json:"index"`
+	UIN                 int64  `json:"uin"`
+	Version             string `json:"version"`
+	Busy                bool   `json:"busy"`
+	Closed              bool   `json:"closed"`
+	LastUsedUnix        int64  `json:"last_used_unix,omitempty"`
+	IdleForSeconds      int64  `json:"idle_for_seconds"`
+	ExpiresIdleInSecond int64  `json:"expires_idle_in_seconds,omitempty"`
+	ExpiresAgeInSeconds int64  `json:"expires_age_in_seconds,omitempty"`
+}
+
 func makeRotationGate(limit int) chan struct{} {
 	if limit <= 0 {
 		limit = 1
@@ -425,6 +465,94 @@ func (m *Manager) WorkerCount(version string) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.sessions[key{Version: protocol.Version}]), nil
+}
+
+func (m *Manager) Status() Status {
+	if m == nil {
+		return Status{}
+	}
+	now := time.Now()
+	st := Status{
+		MaxSessionCount:          m.maxSession,
+		IdleTimeoutSeconds:       int64(m.idleTTL / time.Second),
+		MaxAgeSeconds:            int64(m.maxAgeTTL / time.Second),
+		RotationConcurrencyLimit: cap(m.rotationGate),
+	}
+	if m.cfg != nil {
+		st.ShareToken = m.cfg.ShareToken
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st.Total = m.totalSessionCountLocked()
+	st.CreatingPools = len(m.creating)
+	st.ReplacingPools = len(m.replacing)
+	st.RegisteredUINCount = len(m.envByUIN)
+	st.Pools = make([]PoolStatus, 0, len(m.sessions))
+	for k, entries := range m.sessions {
+		pool := PoolStatus{
+			UIN:       k.UIN,
+			AndroidID: k.AndroidID,
+			GUID:      k.GUID,
+			Version:   k.Version,
+			Count:     len(entries),
+			Replacing: m.replacing[k] != nil,
+			NextIndex: m.next[k],
+			Sessions:  make([]SessionStatus, 0, len(entries)),
+		}
+		for i, entry := range entries {
+			ss := SessionStatus{Index: i, UIN: k.UIN, Version: k.Version}
+			if entry != nil {
+				if !entry.lastUsed.IsZero() {
+					ss.LastUsedUnix = entry.lastUsed.Unix()
+					idleFor := now.Sub(entry.lastUsed)
+					if idleFor > 0 {
+						ss.IdleForSeconds = int64(idleFor / time.Second)
+					}
+					if pool.LastUsedUnix == 0 || entry.lastUsed.Unix() > pool.LastUsedUnix {
+						pool.LastUsedUnix = entry.lastUsed.Unix()
+					}
+					if m.idleTTL > 0 {
+						ss.ExpiresIdleInSecond = remainingSeconds(m.idleTTL - idleFor)
+					}
+					if m.maxAgeTTL > 0 {
+						ss.ExpiresAgeInSeconds = remainingSeconds(m.maxAgeTTL - idleFor)
+					}
+				}
+				if entry.session != nil {
+					ss.Busy = entry.session.IsBusy()
+					ss.Closed = entry.session.IsClosed()
+					if ss.UIN == 0 {
+						ss.UIN = entry.session.Env.UIN
+					}
+					if ss.Version == "" {
+						ss.Version = entry.session.Env.Protocol.Version
+					}
+				} else {
+					ss.Closed = true
+				}
+			} else {
+				ss.Closed = true
+			}
+			switch {
+			case ss.Closed:
+				pool.Closed++
+			case ss.Busy:
+				pool.Busy++
+			default:
+				pool.Idle++
+			}
+			pool.Sessions = append(pool.Sessions, ss)
+		}
+		st.Pools = append(st.Pools, pool)
+	}
+	return st
+}
+
+func remainingSeconds(d time.Duration) int64 {
+	if d <= 0 {
+		return 0
+	}
+	return int64(d / time.Second)
 }
 
 func (m *Manager) finishCreate(k key, call *createCall, sessions []*Session, err error) {

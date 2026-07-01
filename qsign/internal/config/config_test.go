@@ -42,3 +42,19 @@ func TestPaths(t *testing.T) {
 		t.Fatalf("CommonFilesPath = %q", got)
 	}
 }
+
+func TestAllowedVersionsRestrictsProtocolLookup(t *testing.T) {
+	cfg := Config{
+		AllowedVersions: []string{"9.1.55"},
+		Protocols: []Protocol{
+			{Version: "9.1.55"},
+			{Version: "8.9.68"},
+		},
+	}
+	if _, ok := cfg.Protocol("9.1.55"); !ok {
+		t.Fatal("expected allowed protocol")
+	}
+	if _, ok := cfg.Protocol("8.9.68"); ok {
+		t.Fatal("expected disallowed protocol to be hidden")
+	}
+}

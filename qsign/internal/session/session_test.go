@@ -408,6 +408,44 @@ func TestManagerRegisterTracksUIN(t *testing.T) {
 	}
 }
 
+func TestManagerStatusReportsSessionPools(t *testing.T) {
+	manager := newTestManager(t, true, true)
+	manager.maxSession = 30
+	manager.idleTTL = 10 * time.Minute
+	manager.maxAgeTTL = 45 * time.Minute
+
+	sess, err := manager.Fetch(context.Background(), env.Data{
+		UIN:       10086,
+		AndroidID: "android-a",
+		GUID:      "guid-a",
+	}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.acquire(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer sess.release()
+
+	status := manager.Status()
+	if status.Total != 1 || status.MaxSessionCount != 30 || !status.ShareToken {
+		t.Fatalf("status = %+v", status)
+	}
+	if status.IdleTimeoutSeconds != 600 || status.MaxAgeSeconds != 2700 {
+		t.Fatalf("ttl status = %+v", status)
+	}
+	if len(status.Pools) != 1 {
+		t.Fatalf("pools = %+v", status.Pools)
+	}
+	pool := status.Pools[0]
+	if pool.UIN != 10086 || pool.Version != "9.1.16" || pool.Count != 1 || pool.Busy != 1 || pool.Idle != 0 {
+		t.Fatalf("pool = %+v", pool)
+	}
+	if len(pool.Sessions) != 1 || !pool.Sessions[0].Busy || pool.Sessions[0].Closed {
+		t.Fatalf("sessions = %+v", pool.Sessions)
+	}
+}
+
 func TestManagerShareTokenReusesQQVersionSessionAndUpdatesEnv(t *testing.T) {
 	manager := newTestManager(t, true, true)
 	first, err := manager.Fetch(context.Background(), env.Data{
