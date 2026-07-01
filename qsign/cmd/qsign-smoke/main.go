@@ -229,7 +229,7 @@ func main() {
 	if mode == "load" || mode == "init" || mode == "sign" || mode == "sign-json" || mode == "compare-baseline" || mode == "energy-json" || mode == "est-json" || mode == "xwdebug-json" || mode == "bytedata-json" {
 		envData := input.Env(protocol)
 		if mode == "sign" || mode == "sign-json" || mode == "compare-baseline" {
-			output, err := runSign(context.Background(), cfg, protocol, input, controls, trace)
+			output, err := runSign(context.Background(), cfg, protocol, input, mode, controls, trace)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "sign: %v\n", err)
 				os.Exit(1)
@@ -1431,7 +1431,7 @@ func (i smokeInput) SignRequest() (sign.Request, error) {
 	}, nil
 }
 
-func runSign(ctx context.Context, cfg *config.Config, protocol config.Protocol, input smokeInput, controls profile.RuntimeControls, trace *tracejson.Sink) (signJSON, error) {
+func runSign(ctx context.Context, cfg *config.Config, protocol config.Protocol, input smokeInput, mode string, controls profile.RuntimeControls, trace *tracejson.Sink) (signJSON, error) {
 	manager, err := session.NewManager(session.ManagerOptions{
 		RepoRoot:   "..",
 		Config:     cfg,
