@@ -14,6 +14,28 @@ GO_LDFLAGS="${GO_LDFLAGS:--s -w}"
 command -v go >/dev/null || { echo "need 'go' in PATH"; exit 1; }
 command -v zig >/dev/null || { echo "need 'zig' in PATH"; exit 1; }
 
+find_android_ndk() {
+  if [ -n "${ANDROID_NDK_HOME:-}" ] && [ -f "$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" ]; then
+    printf '%s' "$ANDROID_NDK_HOME"
+    return
+  fi
+  if [ -n "${ANDROID_NDK_ROOT:-}" ] && [ -f "$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" ]; then
+    printf '%s' "$ANDROID_NDK_ROOT"
+    return
+  fi
+  local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+  if [ -d "$sdk/ndk" ]; then
+    local ndk
+    ndk="$(find "$sdk/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+    if [ -n "$ndk" ] && [ -f "$ndk/build/cmake/android.toolchain.cmake" ]; then
+      printf '%s' "$ndk"
+      return
+    fi
+  fi
+  echo "need Android NDK: set ANDROID_NDK_HOME or install under \$ANDROID_HOME/ndk" >&2
+  exit 1
+}
+
 GOOS_VALUE="$(go env GOOS)"
 GOARCH_VALUE="$(go env GOARCH)"
 ZIG_TARGET_VALUE=""
@@ -35,6 +57,12 @@ case "$TARGET" in
     GOARCH_VALUE=arm64
     ZIG_TARGET_VALUE=aarch64-linux-gnu
     VENDOR_SUFFIX="/linux-arm64"
+    ;;
+  android-arm64)
+    GOOS_VALUE=android
+    GOARCH_VALUE=arm64
+    ZIG_TARGET_VALUE=aarch64-linux-android
+    VENDOR_SUFFIX="/android-arm64"
     ;;
   darwin-arm64)
     GOOS_VALUE=darwin
@@ -59,7 +87,7 @@ case "$TARGET" in
     STATIC_UNICORN=0
     ;;
   *)
-    echo "TARGET must be one of: native, linux-amd64, linux-arm64, darwin-arm64, darwin-amd64, windows-amd64"
+    echo "TARGET must be one of: native, linux-amd64, linux-arm64, android-arm64, darwin-arm64, darwin-amd64, windows-amd64"
     exit 1
     ;;
 esac
@@ -92,7 +120,31 @@ if [ -z "$DYN_VENDOR_WAS_SET" ] && [ "$TARGET" = "darwin-arm64" ] && [ "$(go env
   DYN_VENDOR="$ROOT/third_party/vendor/dynarmic"
 fi
 
-if [ "$GOOS_VALUE" = "darwin" ] && [ "$(go env GOOS)" = "darwin" ]; then
+if [ "$GOOS_VALUE" = "android" ] && [ "$GOARCH_VALUE" = "arm64" ]; then
+  NDK_ROOT="$(find_android_ndk)"
+  NDK_HOST_TAG="darwin-x86_64"
+  if [ "$(uname -s)" = "Linux" ]; then
+    NDK_HOST_TAG="linux-x86_64"
+  fi
+  NDK_TOOLCHAIN="$NDK_ROOT/toolchains/llvm/prebuilt/$NDK_HOST_TAG/bin"
+  NDK_SYSROOT="$NDK_ROOT/toolchains/llvm/prebuilt/$NDK_HOST_TAG/sysroot"
+  NDK_LIB_DIR="$NDK_SYSROOT/usr/lib/aarch64-linux-android"
+  ANDROID_LIBCXX_SHARED="$NDK_LIB_DIR/libc++_shared.so"
+  export CC="${CC:-$NDK_TOOLCHAIN/aarch64-linux-android23-clang}"
+  export CXX="${CXX:-$NDK_TOOLCHAIN/aarch64-linux-android23-clang++}"
+  if [[ "$GO_LDFLAGS" != *"-linkmode external"* ]]; then
+    GO_LDFLAGS="$GO_LDFLAGS -linkmode external"
+  fi
+  if [[ "$GO_LDFLAGS" != *"-extld="* ]]; then
+    GO_LDFLAGS="$GO_LDFLAGS -extld=$CXX"
+  fi
+  if [[ "$GO_LDFLAGS" != *"-static-libstdc++"* ]]; then
+    GO_LDFLAGS="$GO_LDFLAGS -extldflags=-static-libstdc++"
+  fi
+  if [[ "$GO_LDFLAGS" != *"rpath,\\\$ORIGIN"* ]]; then
+    GO_LDFLAGS="$GO_LDFLAGS -extldflags=-Wl,-rpath,\\\$ORIGIN"
+  fi
+elif [ "$GOOS_VALUE" = "darwin" ] && [ "$(go env GOOS)" = "darwin" ]; then
   export CC="${CC:-$(xcrun --find clang) $ZFLAG}"
   export CXX="${CXX:-$(xcrun --find clang++) $ZFLAG}"
 else
@@ -114,8 +166,12 @@ if [ "$WITH_UNICORN" = "1" ] && [ "$STATIC_UNICORN" = "1" ]; then
     echo "[error] $UC_VENDOR/lib/libunicorn.a not found — run TARGET=$TARGET ENGINE=unicorn ../third_party/build-engines.sh first"
     exit 1
   fi
+  UC_SYSTEM_LIBS="-lm -lpthread"
+  if [ "$GOOS_VALUE" = "android" ]; then
+    UC_SYSTEM_LIBS="-lm"
+  fi
   export CGO_CFLAGS="$CGO_CFLAGS -DGONIDBG_UNICORN_STATIC"
-  export CGO_LDFLAGS="$UC_VENDOR/lib/libunicorn.a -lm -lpthread ${CGO_LDFLAGS:-}"
+  export CGO_LDFLAGS="$UC_VENDOR/lib/libunicorn.a $UC_SYSTEM_LIBS ${CGO_LDFLAGS:-}"
 elif [ "$WITH_UNICORN" = "1" ]; then
   if [ "$GOOS_VALUE" = "windows" ]; then
     UCLIB=$(find "$UC_VENDOR" -type f -name 'unicorn.dll' | head -1 || true)
@@ -141,7 +197,15 @@ if [ "$WITH_DYNARMIC" = "1" ]; then
     fi
   done
   export CGO_CXXFLAGS="-I$DYN_VENDOR/include -std=c++20 -Wno-nullability-completeness ${CGO_CXXFLAGS:-}"
-  export CGO_LDFLAGS="-Wno-nullability-completeness -L$DYN_VENDOR/lib $DYN_LIBS -lc++ ${CGO_LDFLAGS:-}"
+  if [ "$GOOS_VALUE" = "android" ]; then
+    if [ -z "${NDK_LIB_DIR:-}" ] || [ ! -f "$NDK_LIB_DIR/libc++_static.a" ] || [ ! -f "$NDK_LIB_DIR/libc++abi.a" ]; then
+      echo "[error] Android NDK libc++ static libraries not found"
+      exit 1
+    fi
+    export CGO_LDFLAGS="-Wno-nullability-completeness -L$DYN_VENDOR/lib $DYN_LIBS $NDK_LIB_DIR/libc++_static.a $NDK_LIB_DIR/libc++abi.a ${CGO_LDFLAGS:-}"
+  else
+    export CGO_LDFLAGS="-Wno-nullability-completeness -L$DYN_VENDOR/lib $DYN_LIBS -lc++ ${CGO_LDFLAGS:-}"
+  fi
   if [[ "$GO_LDFLAGS" != *"-Wno-nullability-completeness"* ]]; then
     GO_LDFLAGS="$GO_LDFLAGS -extldflags=-Wno-nullability-completeness"
   fi
@@ -153,6 +217,10 @@ fi
 
 echo "[build] qsign-server target=$GOOS/$GOARCH tags=\"$TAGS\" static_unicorn=$STATIC_UNICORN"
 CGO_ENABLED=1 go build -ldflags "$GO_LDFLAGS" -tags "$TAGS" -o "$OUT/qsign-server$EXE" ./cmd/qsign-server
+if [ "$GOOS_VALUE" = "android" ] && [ -f "${ANDROID_LIBCXX_SHARED:-}" ]; then
+  cp "$ANDROID_LIBCXX_SHARED" "$OUT/"
+  echo "[copy] libc++_shared.so -> $OUT/"
+fi
 BUILD_TAGS="$(go version -m "$OUT/qsign-server$EXE" | sed -n 's/^[[:space:]]*build[[:space:]]*-tags=//p')"
 if [ "$WITH_UNICORN" = "1" ] && [[ ",$BUILD_TAGS," != *",unicorn,"* ]]; then
   echo "[error] built binary is missing unicorn tag: $BUILD_TAGS"

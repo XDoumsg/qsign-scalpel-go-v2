@@ -67,6 +67,14 @@ case "$TARGET" in
     CROSS_SYSTEM_PROCESSOR_VALUE=aarch64
     VENDOR_SUFFIX="/linux-arm64"
     ;;
+  android-arm64)
+    GOOS_VALUE=android
+    GOARCH_VALUE=arm64
+    ZIG_TARGET_VALUE=aarch64-linux-android
+    CROSS_SYSTEM_NAME_VALUE=Linux
+    CROSS_SYSTEM_PROCESSOR_VALUE=aarch64
+    VENDOR_SUFFIX="/android-arm64"
+    ;;
   darwin-arm64)
     GOOS_VALUE=darwin
     GOARCH_VALUE=arm64
@@ -94,7 +102,7 @@ case "$TARGET" in
     VENDOR_SUFFIX="/windows-amd64"
     ;;
   *)
-    echo "TARGET must be one of: native, linux-amd64, linux-arm64, darwin-arm64, darwin-amd64, windows-amd64"
+    echo "TARGET must be one of: native, linux-amd64, linux-arm64, android-arm64, darwin-arm64, darwin-amd64, windows-amd64"
     exit 1
     ;;
 esac
@@ -117,6 +125,28 @@ target_build() {
   fi
 }
 
+find_android_ndk() {
+  if [ -n "${ANDROID_NDK_HOME:-}" ] && [ -f "$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" ]; then
+    printf '%s' "$ANDROID_NDK_HOME"
+    return
+  fi
+  if [ -n "${ANDROID_NDK_ROOT:-}" ] && [ -f "$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" ]; then
+    printf '%s' "$ANDROID_NDK_ROOT"
+    return
+  fi
+  local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+  if [ -d "$sdk/ndk" ]; then
+    local ndk
+    ndk="$(find "$sdk/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+    if [ -n "$ndk" ] && [ -f "$ndk/build/cmake/android.toolchain.cmake" ]; then
+      printf '%s' "$ndk"
+      return
+    fi
+  fi
+  echo "need Android NDK: set ANDROID_NDK_HOME or install under \$ANDROID_HOME/ndk" >&2
+  exit 1
+}
+
 if [ ! -f "$SRC/dynarmic/CMakeLists.txt" ] || [ ! -f "$SRC/unicorn/CMakeLists.txt" ]; then
   echo "[submodule] initializing third_party/src"
   git -C "$ROOT" submodule update --init --recursive --depth 1 third_party/src/dynarmic third_party/src/unicorn
@@ -124,6 +154,40 @@ fi
 
 build_dynarmic() {
   echo "[dynarmic] build from $SRC/dynarmic"
+  if [ "$TARGET" = "android-arm64" ]; then
+    local ndk
+    local build_dir
+    local install_dir
+    local boost_inc
+    ndk="$(find_android_ndk)"
+    build_dir="$(target_build dynarmic)-ndk"
+    install_dir="$(target_vendor dynarmic)"
+    boost_inc="$SRC/dynarmic/boostinc/boost_1_84_0"
+    if [ ! -d "$boost_inc/boost" ]; then
+      BOOST_VER=1.84.0 DYN_SRC="$SRC/dynarmic" DYN_VENDOR="$install_dir" BUILD_DIR="$build_dir-bootstrap" "$THIRD/build-dynarmic.sh"
+    fi
+    "$CMAKE" -G Ninja -S "$SRC/dynarmic" -B "$build_dir" \
+      -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+      -DANDROID_ABI=arm64-v8a \
+      -DANDROID_PLATFORM=android-23 \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DDYNARMIC_TESTS=OFF \
+      -DBUILD_SHARED_LIBS=OFF \
+      -DDYNARMIC_USE_BUNDLED_EXTERNALS=ON \
+      -DCMAKE_POLICY_DEFAULT_CMP0167=OLD \
+      -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+      -DBoost_INCLUDE_DIR="$boost_inc"
+    "$CMAKE" --build "$build_dir" --target dynarmic -j "$JOBS"
+    rm -rf "$install_dir"
+    mkdir -p "$install_dir/lib" "$install_dir/include"
+    find "$build_dir" -name 'lib*.a' -exec cp {} "$install_dir/lib/" \;
+    cp -R "$SRC/dynarmic/src/dynarmic" "$install_dir/include/"
+    cp -R "$SRC/dynarmic/externals/fmt/include/fmt" "$install_dir/include/"
+    cp -R "$SRC/dynarmic/externals/mcl/include/mcl" "$install_dir/include/"
+    echo "[dynarmic] installed:"
+    find "$install_dir" -maxdepth 3 -type f \( -name 'lib*.a' -o -name '*.h' \) -print
+    return
+  fi
   DYN_SRC="$SRC/dynarmic" \
   DYN_VENDOR="$(target_vendor dynarmic)" \
   BUILD_DIR="$(target_build dynarmic)" \
@@ -146,6 +210,26 @@ build_unicorn() {
 	local c_flags="-DCONFIG_INT128=1"
 	build_dir="$(target_build unicorn)"
 	install_dir="$(target_vendor unicorn)"
+	if [ "$TARGET" = "android-arm64" ]; then
+		local ndk
+		ndk="$(find_android_ndk)"
+		rm -rf "$install_dir"
+		mkdir -p "$install_dir"
+		"$CMAKE" -G Ninja -S "$SRC/unicorn" -B "$build_dir-ndk" \
+			-DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+			-DANDROID_ABI=arm64-v8a \
+			-DANDROID_PLATFORM=android-23 \
+			-DCMAKE_BUILD_TYPE=Release \
+			-DCMAKE_INSTALL_PREFIX="$install_dir" \
+			-DBUILD_SHARED_LIBS=OFF \
+			-DUNICORN_BUILD_TESTS=OFF \
+			-DUNICORN_INSTALL=ON \
+			-DUNICORN_ARCH=aarch64
+		"$CMAKE" --build "$build_dir-ndk" --target install -j "$JOBS"
+		echo "[unicorn] installed:"
+		find "$install_dir" -maxdepth 3 -type f \( -name 'libunicorn*' -o -name 'unicorn.h' \) -print
+		return
+	fi
 	wrap_dir="$BUILD/zigwrap-unicorn${VENDOR_SUFFIX//\//-}"
 	if [ -n "$ZIG_TARGET_VALUE" ]; then
 		target_flag=(-target "$ZIG_TARGET_VALUE")

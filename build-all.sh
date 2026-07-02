@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 
-TARGETS="${TARGETS:-darwin-arm64 linux-amd64 linux-arm64 windows-amd64}"
+TARGETS="${TARGETS:-darwin-arm64 linux-amd64 linux-arm64 android-arm64 windows-amd64}"
 COMPONENTS="${COMPONENTS:-qsign-server qrapi-compat}"
 export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$ROOT/.zig-cache/global}"
 export ZIG_LOCAL_CACHE_DIR="${ZIG_LOCAL_CACHE_DIR:-$ROOT/.zig-cache/local}"

@@ -50,7 +50,7 @@ Release builds:
 
 ```bash
 cd /Users/doumsg/dev/project/qsign-scalpel-go
-for target in darwin-arm64 linux-amd64 linux-arm64 windows-amd64; do
+for target in darwin-arm64 linux-amd64 linux-arm64 android-arm64 windows-amd64; do
   TARGET="$target" ./qsign/build-server.sh
 done
 ```
@@ -81,7 +81,7 @@ All qrapi-compat release targets:
 
 ```bash
 cd /Users/doumsg/dev/project/qsign-scalpel-go
-for target in darwin-arm64 linux-amd64 linux-arm64 windows-amd64; do
+for target in darwin-arm64 linux-amd64 linux-arm64 android-arm64 windows-amd64; do
   TARGET="$target" bash ./qrapi-compat/build.sh
 done
 ```
@@ -98,9 +98,14 @@ If a platform vendor directory is missing, build engines from the repo root:
 cd /Users/doumsg/dev/project/qsign-scalpel-go
 TARGET=linux-amd64 ENGINE=all ./third_party/build-engines.sh
 TARGET=linux-arm64 ENGINE=all ./third_party/build-engines.sh
+TARGET=android-arm64 ENGINE=all ./third_party/build-engines.sh
 TARGET=darwin-arm64 ENGINE=unicorn ./third_party/build-engines.sh
 TARGET=windows-amd64 ENGINE=dynarmic ./third_party/build-engines.sh
 ```
+
+Android arm64 builds use the Android NDK toolchain. Set `ANDROID_NDK_HOME` or
+install the NDK under `$ANDROID_HOME/ndk`; Zig alone is not enough for Android
+final linking because it does not provide the Android bionic sysroot here.
 
 ## Tests
 
