@@ -3,20 +3,14 @@ package main
 import (
 	"context"
 	"flag"
-	"fmt"
 	"log"
-	"net"
-	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
-	"strings"
+	"syscall"
+	"time"
 
-	"qsign/internal/api"
-	"qsign/internal/config"
-	"qsign/internal/env"
-	"qsign/internal/profile"
-	"qsign/internal/session"
-	"qsign/internal/stats"
+	"qsign/internal/libserver"
 )
 
 func main() {
@@ -27,60 +21,34 @@ func main() {
 	engine := flag.String("engine", "unicorn", "emulation engine")
 	flag.Parse()
 
-	cfg, err := config.Load(*configPath)
-	if err != nil {
-		log.Fatalf("load config: %v", err)
-	}
-	controls := profile.RuntimeControlsFromEnv(os.Getenv)
-	manager, err := session.NewManager(session.ManagerOptions{
+	inst, err := libserver.Start(libserver.Options{
+		ConfigPath: *configPath,
 		RepoRoot:   *repoRoot,
-		Config:     cfg,
+		Addr:       *addr,
 		Engine:     *engine,
-		Verbose:    controls.Verbose,
-		Epoch:      controls.Epoch,
-		RandomSeed: controls.RandomSeed,
-		UID:        profile.RuntimeUID(controls.Epoch, controls.UID),
-		PID:        controls.PID,
-		PPID:       controls.PPID,
 	})
 	if err != nil {
-		log.Fatalf("create manager: %v", err)
+		log.Fatalf("start qsign server: %v", err)
 	}
-	defer manager.Close()
+	log.Printf("qsign server listening on %s", inst.Addr())
 
-	server := api.New(func(ctx context.Context, envData env.Data, version string) (api.Session, error) {
-		return manager.Fetch(ctx, envData, version)
-	})
-	server.Sessions = manager
-	server.Config = cfg
-	server.APIKey = cfg.Key
-	statsCollector, err := stats.Open(stats.Options{Config: cfg.Stats, BaseDir: filepath.Dir(*configPath), Logger: log.Default()})
-	if err != nil {
-		log.Fatalf("open stats: %v", err)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- inst.Wait()
+	}()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			log.Fatalf("serve: %v", err)
+		}
+	case <-ctx.Done():
+		stop()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := inst.Stop(shutdownCtx); err != nil {
+			log.Fatalf("stop qsign server: %v", err)
+		}
 	}
-	if statsCollector != nil {
-		defer statsCollector.Close(context.Background())
-		server.Stats = statsCollector
-	}
-
-	listenAddr := strings.TrimSpace(*addr)
-	if listenAddr == "" {
-		listenAddr = configAddr(cfg)
-	}
-	log.Printf("qsign server listening on %s", listenAddr)
-	if err := http.ListenAndServe(listenAddr, server.Handler()); err != nil {
-		log.Fatalf("serve: %v", err)
-	}
-}
-
-func configAddr(cfg *config.Config) string {
-	host := strings.TrimSpace(cfg.Server.Host)
-	if host == "" {
-		host = "127.0.0.1"
-	}
-	port := cfg.Server.Port
-	if port == 0 {
-		port = 8080
-	}
-	return net.JoinHostPort(host, fmt.Sprintf("%d", port))
 }

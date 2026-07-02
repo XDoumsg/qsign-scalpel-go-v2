@@ -108,12 +108,12 @@ fi
 echo "[build] libqsign.so      target=$GOOS/$GOARCH tags=\"$TAGS\" static_unicorn=$STATIC_UNICORN"
 CGO_ENABLED=1 go build -buildmode=c-shared -ldflags "$GO_LDFLAGS" -tags "$TAGS" -o "$OUT/libqsign.so" ./cmd/libqsign
 
-echo "[build] libqsign-web.so  target=$GOOS/$GOARCH tags=\"$TAGS\" static_unicorn=$STATIC_UNICORN"
-CGO_ENABLED=1 go build -buildmode=c-shared -ldflags "$GO_LDFLAGS" -tags "$TAGS" -o "$OUT/libqsign-web.so" ./cmd/libqsign-web
+echo "[build] libqsign-server.so target=$GOOS/$GOARCH tags=\"$TAGS\" static_unicorn=$STATIC_UNICORN"
+CGO_ENABLED=1 go build -buildmode=c-shared -ldflags "$GO_LDFLAGS" -tags "$TAGS" -o "$OUT/libqsign-server.so" ./cmd/libqsign-server
 
 if [ "$STATIC_UNICORN" != "1" ]; then
   [ -n "${UCLIB:-}" ] && [ -f "$UCLIB" ] && cp "$UCLIB" "$OUT/" && echo "[copy] $(basename "$UCLIB") -> $OUT/"
 fi
 
 echo "[ok] built into $OUT:"
-ls -la "$OUT"/libqsign.so "$OUT"/libqsign.h "$OUT"/libqsign-web.so "$OUT"/libqsign-web.h
+ls -la "$OUT"/libqsign.so "$OUT"/libqsign.h "$OUT"/libqsign-server.so "$OUT"/libqsign-server.h

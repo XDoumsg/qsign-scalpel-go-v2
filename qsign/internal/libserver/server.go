@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,7 +24,6 @@ type Options struct {
 	RepoRoot   string
 	Addr       string
 	Engine     string
-	Web        bool
 }
 
 type Instance struct {
@@ -87,9 +85,6 @@ func Start(opts Options) (*Instance, error) {
 	}
 
 	handler := apiServer.Handler()
-	if opts.Web {
-		handler = APIPrefixHandler(handler)
-	}
 	addr := strings.TrimSpace(opts.Addr)
 	if addr == "" {
 		addr = ConfigAddr(cfg)
@@ -122,6 +117,13 @@ func (i *Instance) Addr() string {
 		return ""
 	}
 	return i.addr
+}
+
+func (i *Instance) Wait() error {
+	if i == nil {
+		return nil
+	}
+	return <-i.done
 }
 
 func (i *Instance) Stop(ctx context.Context) error {
@@ -172,28 +174,4 @@ func ConfigAddr(cfg *config.Config) string {
 		port = 8080
 	}
 	return net.JoinHostPort(host, fmt.Sprintf("%d", port))
-}
-
-func APIPrefixHandler(next http.Handler) http.Handler {
-	mux := http.NewServeMux()
-	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			r2 := new(http.Request)
-			*r2 = *r
-			r2.URL = copyURL(r.URL)
-			r2.URL.Path = strings.TrimPrefix(r.URL.Path, "/api")
-			next.ServeHTTP(w, r2)
-			return
-		}
-		next.ServeHTTP(w, r)
-	}))
-	return mux
-}
-
-func copyURL(u *url.URL) *url.URL {
-	if u == nil {
-		return &url.URL{}
-	}
-	v := *u
-	return &v
 }

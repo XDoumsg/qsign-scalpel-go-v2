@@ -15,3 +15,5 @@ qsign/stats.sqlite*
 .DS_Store
 .idea/
 .vscode/
+/qrapi-compat/bin/
+/.zig-cache/

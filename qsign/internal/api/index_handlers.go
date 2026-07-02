@@ -23,7 +23,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, response{Code: 0, Msg: "success", Data: map[string]any{
-		"version":  "qsign-web",
+		"version":  "qsign-server",
 		"protocol": protocols,
 		"counter":  0,
 	}})

@@ -20,12 +20,12 @@ var state struct {
 	lastErr  string
 }
 
-//export qsign_web_start
-func qsign_web_start(configPath, repoRoot, addr, engine *C.char) C.int {
+//export qsign_server_start
+func qsign_server_start(configPath, repoRoot, addr, engine *C.char) C.int {
 	state.Lock()
 	defer state.Unlock()
 	if state.instance != nil {
-		state.lastErr = "qsign web server already started"
+		state.lastErr = "qsign server already started"
 		return -1
 	}
 	inst, err := libserver.Start(libserver.Options{
@@ -33,7 +33,6 @@ func qsign_web_start(configPath, repoRoot, addr, engine *C.char) C.int {
 		RepoRoot:   goString(repoRoot),
 		Addr:       goString(addr),
 		Engine:     goString(engine),
-		Web:        true,
 	})
 	if err != nil {
 		state.lastErr = err.Error()
@@ -44,8 +43,8 @@ func qsign_web_start(configPath, repoRoot, addr, engine *C.char) C.int {
 	return 0
 }
 
-//export qsign_web_stop
-func qsign_web_stop() C.int {
+//export qsign_server_stop
+func qsign_server_stop() C.int {
 	state.Lock()
 	inst := state.instance
 	state.instance = nil
@@ -64,8 +63,8 @@ func qsign_web_stop() C.int {
 	return 0
 }
 
-//export qsign_web_addr
-func qsign_web_addr() *C.char {
+//export qsign_server_addr
+func qsign_server_addr() *C.char {
 	state.Lock()
 	defer state.Unlock()
 	if state.instance == nil {
@@ -74,15 +73,15 @@ func qsign_web_addr() *C.char {
 	return C.CString(state.instance.Addr())
 }
 
-//export qsign_web_last_error
-func qsign_web_last_error() *C.char {
+//export qsign_server_last_error
+func qsign_server_last_error() *C.char {
 	state.Lock()
 	defer state.Unlock()
 	return C.CString(state.lastErr)
 }
 
-//export qsign_web_free
-func qsign_web_free(ptr *C.char) {
+//export qsign_server_free
+func qsign_server_free(ptr *C.char) {
 	C.free(unsafe.Pointer(ptr))
 }
 

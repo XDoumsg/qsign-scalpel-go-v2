@@ -1,0 +1,435 @@
+package session
+
+import (
+	"context"
+	"fmt"
+	"qsign/internal/config"
+	"qsign/internal/env"
+	"sync"
+	"time"
+)
+
+func makeRotationGate(limit int) chan struct{} {
+	if limit <= 0 {
+		limit = 1
+	}
+	return make(chan struct{}, limit)
+}
+
+func NewManager(opts ManagerOptions) (*Manager, error) {
+	if opts.Config == nil {
+		return nil, fmt.Errorf("manager config is required")
+	}
+	m := &Manager{
+		repoRoot:     opts.RepoRoot,
+		cfg:          opts.Config,
+		engine:       opts.Engine,
+		verbose:      opts.Verbose,
+		epoch:        opts.Epoch,
+		randomSeed:   opts.RandomSeed,
+		uid:          opts.UID,
+		pid:          opts.PID,
+		ppid:         opts.PPID,
+		initSlices:   opts.InitSlices,
+		preSlices:    opts.PreSlices,
+		postSlices:   opts.PostSlices,
+		trace:        opts.Trace,
+		idleTTL:      time.Duration(opts.Config.SessionIdleTimeoutSeconds) * time.Second,
+		maxAgeTTL:    time.Duration(opts.Config.SessionMaxAgeSeconds) * time.Second,
+		maxSession:   opts.Config.MaxSessionCount,
+		sessions:     make(map[key][]*sessionEntry),
+		next:         make(map[key]int),
+		envByUIN:     make(map[int64]env.Data),
+		creating:     make(map[key]*createCall),
+		replacing:    make(map[key]*sessionReplacement),
+		rotationGate: makeRotationGate(opts.Config.SessionRotationConcurrencyLimit),
+		newSession:   New,
+	}
+	m.startReaper()
+	return m, nil
+}
+
+func (m *Manager) Contains(uin int64) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.envByUIN[uin]
+	return ok
+}
+
+func (m *Manager) Register(ctx context.Context, envData env.Data, version string) (*Session, error) {
+	if m == nil {
+		return nil, fmt.Errorf("manager is nil")
+	}
+	if version == "" {
+		version = envData.Version()
+	}
+	if version == "" {
+		version = m.cfg.InitVersion
+	}
+	protocol, err := m.cfg.MustProtocol(version)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", ErrInvalidVersion, version)
+	}
+	envData.Protocol = protocol
+
+	m.mu.Lock()
+	m.envByUIN[envData.UIN] = envData
+	m.mu.Unlock()
+
+	return m.Get(ctx, envData, protocol.Version)
+}
+
+func (m *Manager) Fetch(ctx context.Context, envData env.Data, version string) (*Session, error) {
+	if m == nil {
+		return nil, fmt.Errorf("manager is nil")
+	}
+	if version == "" {
+		version = envData.Version()
+	}
+	if version == "" {
+		version = m.cfg.InitVersion
+	}
+
+	m.mu.Lock()
+	registered, ok := m.envByUIN[envData.UIN]
+	m.mu.Unlock()
+	if !ok {
+		if !m.cfg.AutoRegister {
+			return nil, ErrSessionNotFound
+		}
+		if envData.AndroidID == "" || envData.GUID == "" {
+			return nil, ErrMissingKey
+		}
+		return m.Register(ctx, envData, version)
+	}
+	if envData.AndroidID != "" {
+		registered.AndroidID = envData.AndroidID
+	}
+	if envData.GUID != "" {
+		registered.GUID = envData.GUID
+	}
+	if envData.Qimei36 != "" {
+		registered.Qimei36 = envData.Qimei36
+	}
+	m.mu.Lock()
+	m.envByUIN[envData.UIN] = registered
+	m.mu.Unlock()
+	return m.Get(ctx, registered, version)
+}
+
+func (m *Manager) Get(ctx context.Context, envData env.Data, version string) (*Session, error) {
+	if m == nil {
+		return nil, fmt.Errorf("manager is nil")
+	}
+	if version == "" {
+		version = envData.Version()
+	}
+	protocol, err := m.cfg.MustProtocol(version)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", ErrInvalidVersion, version)
+	}
+	envData.Protocol = protocol
+	k := m.sessionKey(envData, protocol)
+
+	m.mu.Lock()
+	m.pruneClosedLocked(k)
+	if sess := m.pickExpiredLocked(k, envData, protocol); sess != nil {
+		m.mu.Unlock()
+		if m.cfg.ShareToken {
+			if err := sess.SetEnv(ctx, envData); err != nil {
+				return nil, err
+			}
+		}
+		return sess, nil
+	}
+	if list := m.sessions[k]; len(list) > 0 {
+		sess := m.pickLocked(k, list)
+		m.mu.Unlock()
+		if m.cfg.ShareToken {
+			if err := sess.SetEnv(ctx, envData); err != nil {
+				return nil, err
+			}
+		}
+		return sess, nil
+	}
+	if call := m.creating[k]; call != nil {
+		m.mu.Unlock()
+		select {
+		case <-call.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if call.err != nil {
+			return nil, call.err
+		}
+		return m.Get(ctx, envData, version)
+	}
+	call := &createCall{done: make(chan struct{})}
+	m.creating[k] = call
+	m.mu.Unlock()
+
+	target := 1
+	if m.cfg.ShareToken && protocol.Count > 1 {
+		target = protocol.Count
+	}
+	if err := m.ensureSessionCapacity(target); err != nil {
+		m.finishCreate(k, call, nil, err)
+		return nil, err
+	}
+	created, err := m.createSessions(ctx, envData, protocol, target)
+	if err != nil {
+		m.finishCreate(k, call, nil, err)
+		return nil, err
+	}
+
+	m.mu.Lock()
+	if list := m.sessions[k]; len(list) > 0 {
+		delete(m.creating, k)
+		for _, candidate := range created {
+			_ = candidate.Close()
+		}
+		existing := m.pickLocked(k, list)
+		m.mu.Unlock()
+		call.sessions = sessionsFromEntries(list)
+		close(call.done)
+		if m.cfg.ShareToken {
+			if err := existing.SetEnv(ctx, envData); err != nil {
+				return nil, err
+			}
+		}
+		return existing, nil
+	}
+	m.sessions[k] = entriesForSessions(created, time.Now())
+	delete(m.creating, k)
+	if m.cfg.ShareToken {
+		m.next[k] = 1 % len(created)
+	}
+	m.mu.Unlock()
+	call.sessions = created
+	close(call.done)
+	return created[0], nil
+}
+
+func (m *Manager) AddWorker(ctx context.Context, version string, count int) (int, error) {
+	if m == nil {
+		return 0, fmt.Errorf("manager is nil")
+	}
+	if count < 1 {
+		return 0, fmt.Errorf("worker count must be positive")
+	}
+	protocol, err := m.protocol(version)
+	if err != nil {
+		return 0, err
+	}
+	k := key{Version: protocol.Version}
+	if err := m.ensureSessionCapacity(count); err != nil {
+		return 0, err
+	}
+	envData := m.workerEnv(protocol)
+	created, err := m.createSessions(ctx, envData, protocol, count)
+	if err != nil {
+		return 0, err
+	}
+	if err := m.warmSessions(ctx, created, protocol); err != nil {
+		for _, sess := range created {
+			_ = sess.Close()
+		}
+		return 0, err
+	}
+	m.mu.Lock()
+	entries := entriesForSessions(created, time.Now())
+	m.sessions[k] = append(m.sessions[k], entries...)
+	total := len(m.sessions[k])
+	if _, ok := m.next[k]; !ok && total > 0 {
+		m.next[k] = 0
+	}
+	m.mu.Unlock()
+	return total, nil
+}
+
+func (m *Manager) Init(ctx context.Context, version string) (int, error) {
+	protocol, err := m.protocol(version)
+	if err != nil {
+		return 0, err
+	}
+	k := key{Version: protocol.Version}
+	m.mu.Lock()
+	sessions := sessionsFromEntries(m.sessions[k])
+	m.mu.Unlock()
+	if len(sessions) == 0 {
+		total, err := m.AddWorker(ctx, protocol.Version, maxInt(protocol.Count, 1))
+		if err != nil {
+			return 0, err
+		}
+		m.mu.Lock()
+		sessions = sessionsFromEntries(m.sessions[k])
+		m.mu.Unlock()
+		_ = total
+	}
+	if err := m.warmSessions(ctx, sessions, protocol); err != nil {
+		for _, sess := range sessions {
+			_ = sess.Close()
+		}
+		return len(sessions), err
+	}
+	return len(sessions), nil
+}
+
+func (m *Manager) warmSessions(ctx context.Context, sessions []*Session, protocol config.Protocol) error {
+	if len(sessions) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	errs := make(chan error, len(sessions))
+	var wg sync.WaitGroup
+	for _, sess := range sessions {
+		sess := sess
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := m.warmSession(ctx, sess, protocol); err != nil {
+				errs <- err
+				cancel()
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func (m *Manager) warmSession(ctx context.Context, sess *Session, protocol config.Protocol) error {
+	if sess == nil {
+		return nil
+	}
+	if _, err := sess.Sign(ctx, signRequestForInit(protocol)); err != nil {
+		return err
+	}
+	handled, err := m.processInitCallbacks(ctx, sess)
+	if err != nil {
+		return err
+	}
+	if handled {
+		_, err = sess.Sign(ctx, signRequestForInit(protocol))
+	}
+	return err
+}
+
+func (m *Manager) WorkerCount(version string) (int, error) {
+	protocol, err := m.protocol(version)
+	if err != nil {
+		return 0, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.sessions[key{Version: protocol.Version}]), nil
+}
+
+func (m *Manager) Status() Status {
+	if m == nil {
+		return Status{}
+	}
+	now := time.Now()
+	st := Status{
+		MaxSessionCount:          m.maxSession,
+		IdleTimeoutSeconds:       int64(m.idleTTL / time.Second),
+		MaxAgeSeconds:            int64(m.maxAgeTTL / time.Second),
+		RotationConcurrencyLimit: cap(m.rotationGate),
+	}
+	if m.cfg != nil {
+		st.ShareToken = m.cfg.ShareToken
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st.Total = m.totalSessionCountLocked()
+	st.CreatingPools = len(m.creating)
+	st.ReplacingPools = len(m.replacing)
+	st.RegisteredUINCount = len(m.envByUIN)
+	st.Pools = make([]PoolStatus, 0, len(m.sessions))
+	for k, entries := range m.sessions {
+		pool := PoolStatus{
+			UIN:       k.UIN,
+			AndroidID: k.AndroidID,
+			GUID:      k.GUID,
+			Version:   k.Version,
+			Count:     len(entries),
+			Replacing: m.replacing[k] != nil,
+			NextIndex: m.next[k],
+			Sessions:  make([]SessionStatus, 0, len(entries)),
+		}
+		for i, entry := range entries {
+			ss := SessionStatus{Index: i, UIN: k.UIN, Version: k.Version}
+			if entry != nil {
+				if !entry.lastUsed.IsZero() {
+					ss.LastUsedUnix = entry.lastUsed.Unix()
+					idleFor := now.Sub(entry.lastUsed)
+					if idleFor > 0 {
+						ss.IdleForSeconds = int64(idleFor / time.Second)
+					}
+					if pool.LastUsedUnix == 0 || entry.lastUsed.Unix() > pool.LastUsedUnix {
+						pool.LastUsedUnix = entry.lastUsed.Unix()
+					}
+					if m.idleTTL > 0 {
+						ss.ExpiresIdleInSecond = remainingSeconds(m.idleTTL - idleFor)
+					}
+					if m.maxAgeTTL > 0 {
+						ss.ExpiresAgeInSeconds = remainingSeconds(m.maxAgeTTL - idleFor)
+					}
+				}
+				if entry.session != nil {
+					ss.Busy = entry.session.IsBusy()
+					ss.Closed = entry.session.IsClosed()
+					if ss.UIN == 0 {
+						ss.UIN = entry.session.Env.UIN
+					}
+					if ss.Version == "" {
+						ss.Version = entry.session.Env.Protocol.Version
+					}
+				} else {
+					ss.Closed = true
+				}
+			} else {
+				ss.Closed = true
+			}
+			switch {
+			case ss.Closed:
+				pool.Closed++
+			case ss.Busy:
+				pool.Busy++
+			default:
+				pool.Idle++
+			}
+			pool.Sessions = append(pool.Sessions, ss)
+		}
+		st.Pools = append(st.Pools, pool)
+	}
+	return st
+}
+
+func remainingSeconds(d time.Duration) int64 {
+	if d <= 0 {
+		return 0
+	}
+	return int64(d / time.Second)
+}
+
+func (m *Manager) finishCreate(k key, call *createCall, sessions []*Session, err error) {
+	m.mu.Lock()
+	if m.creating[k] == call {
+		delete(m.creating, k)
+	}
+	m.mu.Unlock()
+	call.sessions = sessions
+	call.err = err
+	close(call.done)
+}

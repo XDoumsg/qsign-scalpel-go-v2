@@ -1,4 +1,4 @@
-package qsignweb
+package qsignserver
 
 import (
 	"context"
@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"qsign/internal/api"
 	"qsign/internal/config"
@@ -114,6 +116,60 @@ func (s *Service) DefaultVersion() string {
 		return ""
 	}
 	return s.defaultVersion
+}
+
+func (s *Service) RecordQrapiRequest(route, method string, status, code int, elapsed time.Duration, values map[string]string, occurredAt time.Time) {
+	if s == nil || s.stats == nil || !s.stats.Enabled() {
+		return
+	}
+	if isHealthRoute(route) && !s.stats.IncludeHealth() {
+		return
+	}
+	uin, hasUIN := qrapiUINValue(values)
+	elapsedMS := elapsed.Milliseconds()
+	if elapsedMS <= 0 {
+		elapsedMS = 1
+	}
+	s.stats.Record(stats.Record{
+		Route:      route,
+		Cmd:        qrapiCmdValue(values),
+		Method:     method,
+		Status:     status,
+		Code:       code,
+		ElapsedMS:  elapsedMS,
+		UIN:        uin,
+		Version:    strings.TrimSpace(values["version"]),
+		HasUser:    hasUIN,
+		OccurredAt: occurredAt,
+	})
+}
+
+func qrapiCmdValue(values map[string]string) string {
+	for _, key := range []string{"cmd", "command", "Cmd", "COMMAND"} {
+		if value := strings.TrimSpace(values[key]); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func isHealthRoute(route string) bool {
+	route = strings.TrimSpace(route)
+	return route == "/health" || strings.HasSuffix(route, "/health")
+}
+
+func qrapiUINValue(values map[string]string) (int64, bool) {
+	for _, key := range []string{"uin", "UIN", "user_id", "userId", "userID", "account", "qq"} {
+		raw := strings.TrimSpace(values[key])
+		if raw == "" {
+			continue
+		}
+		uin, err := strconv.ParseInt(raw, 10, 64)
+		if err == nil {
+			return uin, true
+		}
+	}
+	return 0, false
 }
 
 func (s *Service) Close(ctx context.Context) error {

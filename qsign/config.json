@@ -25,10 +25,29 @@
     "dynarmic": false,
     "debug": false
   },
+  "qrapi_compat": {
+    "listen": ["127.0.0.1:8090", "127.0.0.1:8091"],
+    "engine": "dynarmic",
+    "default_version": "9.1.55",
+    "port_default_versions": {
+      "8090": "9.1.55",
+      "8091": "8.9.68"
+    }
+  },
   "common_files": "library/common",
-  "init_version": "9.1.55",
-  "allowed_versions": ["9.1.55", "9.1.35", "9.1.25", "9.1.16", "9.0.81", "8.9.68"],
+  "init_version": "9.3.15",
+  "allowed_versions": ["9.3.15", "9.1.55", "9.1.35", "9.1.25", "9.1.16", "9.0.81", "8.9.68"],
   "protocols": [
+    {
+      "version": "9.3.15",
+      "path": "library/9.3.15",
+      "count": 1,
+      "qua": "V1_AND_SQ_9.3.15_14880_YYB_D",
+      "code": "14880",
+      "appid": 537369799,
+      "package_name": "com.tencent.mobileqq",
+      "enable": true
+    },
     {
       "version": "9.1.55",
       "path": "library/9.1.55",

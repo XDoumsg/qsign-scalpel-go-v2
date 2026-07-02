@@ -10,8 +10,13 @@ func TestLoadKotlinConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.InitVersion != "9.1.55" {
+	if cfg.InitVersion != "9.3.15" {
 		t.Fatalf("InitVersion = %q", cfg.InitVersion)
+	}
+	if protocol, ok := cfg.Protocol("9.3.15"); !ok {
+		t.Fatal("missing 9.3.15 protocol")
+	} else if protocol.Qua != "V1_AND_SQ_9.3.15_14880_YYB_D" || protocol.Code != "14880" || protocol.AppID != 537369799 {
+		t.Fatalf("9.3.15 protocol = %+v", protocol)
 	}
 	protocol, ok := cfg.Protocol("9.1.16")
 	if !ok {

@@ -1,127 +1,96 @@
 # Agent Build Notes
 
-This repo uses project-local engine sources and Zig-based cross builds.
+This repo uses project-local engine sources. Build and run commands must be
+executed from the Go module that owns the command, or with Go's `-C` flag.
 
-## Build qsign-web
+## Default Engine Policy
 
-Work from the qsign module:
+Default builds should include both engines:
 
-```bash
-cd /Users/doumsg/dev/project/qsign-scalpel-go/qsign
+```text
+unicorn,dynarmic
 ```
 
-Default development run command on macOS arm64:
+At runtime choose the engine with `-engine unicorn` or `-engine dynarmic`.
+
+On local macOS arm64, prefix dual-engine `go run` / `go build` commands with:
 
 ```bash
-cd /Users/doumsg/dev/project/qsign-scalpel-go/qsign
-go run -tags unicorn ./cmd/qsign-web \
+SDK=$(xcrun --sdk macosx --show-sdk-path)
+export CC="$(xcrun --find clang) -target aarch64-macos -isysroot $SDK"
+export CXX="$(xcrun --find clang++) -target aarch64-macos -isysroot $SDK"
+export CGO_CFLAGS="-I$PWD/third_party/vendor/unicorn/include -fno-sanitize=undefined"
+export CGO_CFLAGS_ALLOW='.*'
+export CGO_CXXFLAGS="-I$PWD/third_party/vendor/dynarmic/include -std=c++20 -Wno-nullability-completeness"
+export CGO_LDFLAGS="-Wno-nullability-completeness -L$PWD/third_party/vendor/dynarmic/lib -ldynarmic -lmcl -lfmt -lc++"
+export GO_LDFLAGS="-extldflags=-Wno-nullability-completeness"
+```
+
+## qsign-server
+
+Run from the repo root with `go -C` so engine vendor paths stay rooted at the
+repository:
+
+```bash
+cd /Users/doumsg/dev/project/qsign-scalpel-go
+go run -C ./qsign -ldflags "$GO_LDFLAGS" -tags "unicorn dynarmic" ./cmd/qsign-server \
   -config ./config.json \
   -repo-root .. \
   -engine unicorn
 ```
 
-The default local listen address comes from `qsign/config.json`:
-
-```text
-127.0.0.1:8088
-```
-
-Use `--noproxy '*'` when testing with curl so a local HTTP proxy does not intercept loopback requests:
+Default listen address comes from `qsign/config.json`: `127.0.0.1:8088`.
+Use `--noproxy '*'` for local curl tests:
 
 ```bash
 curl -i --noproxy '*' http://127.0.0.1:8088/health
-
-curl -i --noproxy '*' -X POST 'http://127.0.0.1:8088/sign' \
-  -H 'Content-Type: application/json' \
-  -d '{"key":"114514","uin":10086,"android_id":"fa88ca2833f243c5","guid":"123456789123456789123456789123456789","version":"9.1.55","cmd":"wtlogin.login","seq":10001,"buffer":"0a0b0c0d0e0f"}'
 ```
 
-Do not run that command from the repo root. The Go module for qsign-web is `qsign/go.mod`, so running from `/Users/doumsg/dev/project/qsign-scalpel-go` fails with `go: cannot find main module`.
-
-If you must stay at repo root, use Go's `-C` flag:
-
-```bash
-cd /Users/doumsg/dev/project/qsign-scalpel-go
-go run -C ./qsign -tags unicorn ./cmd/qsign-web \
-  -config ./config.json \
-  -repo-root .. \
-  -engine unicorn
-```
-
-Dynarmic development run from the repo root on macOS arm64:
-
-```bash
-cd /Users/doumsg/dev/project/qsign-scalpel-go
-CC="zig cc" \
-CXX="zig c++" \
-CGO_CXXFLAGS="-I$PWD/third_party/vendor/dynarmic/include -std=c++20 -Wno-nullability-completeness" \
-CGO_LDFLAGS="-Wno-nullability-completeness -L$PWD/third_party/vendor/dynarmic/lib -ldynarmic -lmcl -lfmt -lc++" \
-go run -C ./qsign -tags dynarmic ./cmd/qsign-web \
-  -config ./config.json \
-  -repo-root .. \
-  -engine dynarmic
-```
-
-Use `third_party/vendor/dynarmic` for this local Dynarmic run. Do not use
-`third_party/vendor/dynarmic/darwin-arm64` here; that vendor tree can fail to
-link on macOS with missing libc++ private symbols such as `__hash_memory`.
-
-Linux amd64:
-
-```bash
-TARGET=linux-amd64 ./build-web.sh
-```
-
-Linux arm64:
-
-```bash
-TARGET=linux-arm64 ./build-web.sh
-```
-
-macOS arm64:
-
-```bash
-TARGET=darwin-arm64 ./build-web.sh
-```
-
-Windows amd64:
-
-```bash
-TARGET=windows-amd64 ./build-web.sh
-```
-
-Build all qsign-web release binaries:
+Release builds:
 
 ```bash
 cd /Users/doumsg/dev/project/qsign-scalpel-go
 for target in darwin-arm64 linux-amd64 linux-arm64 windows-amd64; do
-  TARGET="$target" ./qsign/build-web.sh
+  TARGET="$target" ./qsign/build-server.sh
 done
 ```
 
-Verify engine tags in outputs:
+`qsign/build-server.sh` defaults to `WITH_UNICORN=1` and `WITH_DYNARMIC=1`, so
+release binaries should show `build -tags=unicorn,dynarmic`.
+
+## qrapi-compat
+
+Run or build from the repo root with `go -C`:
 
 ```bash
 cd /Users/doumsg/dev/project/qsign-scalpel-go
-for f in qsign/bin/*/qsign-web qsign/bin/*/qsign-web.exe; do
-  [ -f "$f" ] || continue
-  echo "== $f =="
-  go version -m "$f" | rg 'build\s+-tags|build\s+GOOS|build\s+GOARCH'
+go run -C ./qrapi-compat -ldflags "$GO_LDFLAGS" -tags "unicorn dynarmic" ./cmd/qrapi-compat \
+  --config ../qsign/config.json \
+  --repo-root .. \
+  --engine unicorn
+```
+
+Local macOS arm64 package:
+
+```bash
+cd /Users/doumsg/dev/project/qsign-scalpel-go
+TARGET=darwin-arm64 bash ./qrapi-compat/build.sh
+```
+
+All qrapi-compat release targets:
+
+```bash
+cd /Users/doumsg/dev/project/qsign-scalpel-go
+for target in darwin-arm64 linux-amd64 linux-arm64 windows-amd64; do
+  TARGET="$target" bash ./qrapi-compat/build.sh
 done
 ```
 
-Outputs:
+For Dynarmic-only macOS arm64 builds, use local `third_party/vendor/dynarmic`
+and the macOS SDK flags from `qsign/build-server.sh`; do not use
+`third_party/vendor/dynarmic/darwin-arm64` for local linking.
 
-```text
-qsign/bin/linux-amd64/qsign-web
-qsign/bin/linux-arm64/qsign-web
-qsign/bin/darwin-arm64/qsign-web
-qsign/bin/windows-amd64/qsign-web.exe
-```
-
-Keep `qsign/bin` clean: for qsign-web releases, each platform directory should contain only `qsign-web` or `qsign-web.exe`.
-
-## Engine prerequisites
+## Engine Prerequisites
 
 If a platform vendor directory is missing, build engines from the repo root:
 
@@ -133,13 +102,9 @@ TARGET=darwin-arm64 ENGINE=unicorn ./third_party/build-engines.sh
 TARGET=windows-amd64 ENGINE=dynarmic ./third_party/build-engines.sh
 ```
 
-`third_party/build-engines.sh` is the public entry point. It calls `third_party/build-dynarmic.sh` internally for Dynarmic.
-
-`qsign/build-web.sh` defaults to `WITH_UNICORN=1` and `WITH_DYNARMIC=1`, so release binaries should show `build -tags=unicorn,dynarmic`.
-
 ## Tests
 
-After build script changes, run:
+After build script or shared engine changes, run:
 
 ```bash
 cd /Users/doumsg/dev/project/qsign-scalpel-go/qsign
@@ -149,8 +114,17 @@ cd /Users/doumsg/dev/project/qsign-scalpel-go/gonidbg
 go test ./...
 ```
 
+For qrapi-compat changes:
+
+```bash
+cd /Users/doumsg/dev/project/qsign-scalpel-go/qrapi-compat
+go test ./...
+```
+
 ## Notes
 
-- Linux and macOS qsign-web builds use Unicorn + Dynarmic and static-link Unicorn.
-- Windows amd64 qsign-web is built with Unicorn + Dynarmic tags, but Unicorn uses the runtime-loading shim there. Running `-engine unicorn` on Windows requires a usable `unicorn.dll` next to `qsign-web.exe` or in the DLL search path.
+- `qsign/config.json` is the default config used by qsign-server and qrapi-compat.
+- Windows amd64 builds include both tags, but Unicorn uses a runtime-loading
+  shim. Running `-engine unicorn` on Windows requires `unicorn.dll` next to the
+  executable or in the DLL search path.
 - Do not put generated build outputs under version control unless explicitly requested.

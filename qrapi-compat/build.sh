@@ -8,7 +8,6 @@ OUT="${OUT:-bin}"
 WITH_DYNARMIC="${WITH_DYNARMIC:-1}"
 WITH_UNICORN="${WITH_UNICORN:-1}"
 ENGINE_TAGS="${ENGINE_TAGS:-unicorn}"
-STATIC_UNICORN="${STATIC_UNICORN:-1}"
 GO_LDFLAGS="${GO_LDFLAGS:--s -w}"
 
 command -v go >/dev/null || { echo "need 'go' in PATH"; exit 1; }
@@ -43,23 +42,15 @@ case "$TARGET" in
     VENDOR_SUFFIX="/darwin-arm64"
     SDK_FLAG="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null | sed 's/^/-isysroot /')"
     ;;
-  darwin-amd64)
-    GOOS_VALUE=darwin
-    GOARCH_VALUE=amd64
-    ZIG_TARGET_VALUE=x86_64-macos
-    VENDOR_SUFFIX="/darwin-amd64"
-    SDK_FLAG="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null | sed 's/^/-isysroot /')"
-    ;;
   windows-amd64)
     GOOS_VALUE=windows
     GOARCH_VALUE=amd64
     ZIG_TARGET_VALUE=x86_64-windows-gnu
     VENDOR_SUFFIX="/windows-amd64"
     EXE=".exe"
-    STATIC_UNICORN=0
     ;;
   *)
-    echo "TARGET must be one of: native, linux-amd64, linux-arm64, darwin-arm64, darwin-amd64, windows-amd64"
+    echo "TARGET must be one of: native, linux-amd64, linux-arm64, darwin-arm64, windows-amd64"
     exit 1
     ;;
 esac
@@ -69,26 +60,17 @@ if [ -n "$ZIG_TARGET_VALUE" ]; then
   ZFLAG="-target $ZIG_TARGET_VALUE $SDK_FLAG"
 fi
 export GOOS="$GOOS_VALUE" GOARCH="$GOARCH_VALUE"
-if [ "$GOOS_VALUE" = "windows" ]; then
-  EXE=".exe"
-fi
 if [ "$TARGET" != "native" ] && [ "$OUT" = "bin" ]; then
   OUT="bin/$TARGET"
 fi
 mkdir -p "$OUT"
 
-DYN_VENDOR_WAS_SET="${DYN_VENDOR+x}"
 UC_VENDOR="${UC_VENDOR:-$ROOT/third_party/vendor/unicorn$VENDOR_SUFFIX}"
 DYN_VENDOR="${DYN_VENDOR:-$ROOT/third_party/vendor/dynarmic$VENDOR_SUFFIX}"
 if [ "$TARGET" = "windows-amd64" ] && [ ! -d "$UC_VENDOR/include/unicorn" ] && [ -d "$ROOT/third_party/vendor/unicorn/include/unicorn" ]; then
-  # Windows uses the runtime-loading Unicorn shim. We only need headers at build
-  # time; ship unicorn.dll next to qsign-web.exe when running with -engine unicorn.
   UC_VENDOR="$ROOT/third_party/vendor/unicorn"
 fi
-if [ -z "$DYN_VENDOR_WAS_SET" ] && [ "$TARGET" = "darwin-arm64" ] && [ "$(go env GOOS)" = "darwin" ] && [ "$(go env GOARCH)" = "arm64" ] && [ -f "$ROOT/third_party/vendor/dynarmic/lib/libdynarmic.a" ]; then
-  # The cross darwin-arm64 Dynarmic archive can reference libc++ private symbols
-  # missing from the active macOS SDK. For native macOS arm64 builds, use the
-  # root vendor built with the local toolchain; it links and runs locally.
+if [ "$TARGET" = "darwin-arm64" ] && [ "$(go env GOOS)" = "darwin" ] && [ "$(go env GOARCH)" = "arm64" ] && [ -f "$ROOT/third_party/vendor/dynarmic/lib/libdynarmic.a" ]; then
   DYN_VENDOR="$ROOT/third_party/vendor/dynarmic"
 fi
 
@@ -100,38 +82,29 @@ else
   export CXX="${CXX:-zig c++ $ZFLAG}"
 fi
 
-if [ "$WITH_UNICORN" = "1" ]; then
-  if [ ! -d "$UC_VENDOR/include/unicorn" ]; then
-    echo "[error] $UC_VENDOR/include/unicorn not found — run TARGET=$TARGET ENGINE=unicorn ../third_party/build-engines.sh first"
-    exit 1
-  fi
-  export CGO_CFLAGS="-I$UC_VENDOR/include -fno-sanitize=undefined ${CGO_CFLAGS:-}"
-fi
-export CGO_CFLAGS_ALLOW='.*'
-
-if [ "$WITH_UNICORN" = "1" ] && [ "$STATIC_UNICORN" = "1" ]; then
-  if [ ! -f "$UC_VENDOR/lib/libunicorn.a" ]; then
-    echo "[error] $UC_VENDOR/lib/libunicorn.a not found — run TARGET=$TARGET ENGINE=unicorn ../third_party/build-engines.sh first"
-    exit 1
-  fi
-  export CGO_CFLAGS="$CGO_CFLAGS -DGONIDBG_UNICORN_STATIC"
-  export CGO_LDFLAGS="$UC_VENDOR/lib/libunicorn.a -lm -lpthread ${CGO_LDFLAGS:-}"
-elif [ "$WITH_UNICORN" = "1" ]; then
-  if [ "$GOOS_VALUE" = "windows" ]; then
-    UCLIB=$(find "$UC_VENDOR" -type f -name 'unicorn.dll' | head -1 || true)
-  else
-    UCLIB=$(find "$UC_VENDOR" -type f \( -name 'libunicorn*.dylib' -o -name 'libunicorn*.so*' \) | head -1 || true)
-  fi
-fi
-
 TAGS=""
 if [ "$WITH_UNICORN" = "1" ]; then
+  if [ ! -d "$UC_VENDOR/include/unicorn" ]; then
+    echo "[error] $UC_VENDOR/include/unicorn not found; run TARGET=$TARGET ENGINE=unicorn ./third_party/build-engines.sh first"
+    exit 1
+  fi
   TAGS="$ENGINE_TAGS"
+  export CGO_CFLAGS="-I$UC_VENDOR/include -fno-sanitize=undefined ${CGO_CFLAGS:-}"
+  export CGO_CFLAGS_ALLOW='.*'
+  if [ "$GOOS_VALUE" != "windows" ]; then
+    if [ ! -f "$UC_VENDOR/lib/libunicorn.a" ]; then
+      echo "[error] $UC_VENDOR/lib/libunicorn.a not found; run TARGET=$TARGET ENGINE=unicorn ./third_party/build-engines.sh first"
+      exit 1
+    fi
+    export CGO_CFLAGS="$CGO_CFLAGS -DGONIDBG_UNICORN_STATIC"
+    export CGO_LDFLAGS="$UC_VENDOR/lib/libunicorn.a -lm -lpthread ${CGO_LDFLAGS:-}"
+  fi
 fi
+
 if [ "$WITH_DYNARMIC" = "1" ]; then
   TAGS="${TAGS:+$TAGS }dynarmic"
   if [ ! -f "$DYN_VENDOR/lib/libdynarmic.a" ]; then
-    echo "[error] $DYN_VENDOR/lib/libdynarmic.a not found — run TARGET=$TARGET ENGINE=dynarmic ../third_party/build-engines.sh first"
+    echo "[error] $DYN_VENDOR/lib/libdynarmic.a not found; run TARGET=$TARGET ENGINE=dynarmic ./third_party/build-engines.sh first"
     exit 1
   fi
   DYN_LIBS="-ldynarmic"
@@ -146,17 +119,21 @@ if [ "$WITH_DYNARMIC" = "1" ]; then
     GO_LDFLAGS="$GO_LDFLAGS -extldflags=-Wno-nullability-completeness"
   fi
 fi
+
 if [ -z "$TAGS" ]; then
   echo "[error] no engine selected; set WITH_UNICORN=1 and/or WITH_DYNARMIC=1"
   exit 1
 fi
 
-echo "[build] qsign-web target=$GOOS/$GOARCH tags=\"$TAGS\" static_unicorn=$STATIC_UNICORN"
-CGO_ENABLED=1 go build -ldflags "$GO_LDFLAGS" -tags "$TAGS" -o "$OUT/qsign-web$EXE" ./cmd/qsign-web
-
-if [ "$WITH_UNICORN" = "1" ] && [ "$STATIC_UNICORN" != "1" ]; then
-  [ -n "${UCLIB:-}" ] && [ -f "$UCLIB" ] && cp "$UCLIB" "$OUT/" && echo "[copy] $(basename "$UCLIB") -> $OUT/"
+echo "[build] qrapi-compat target=$GOOS/$GOARCH tags=\"$TAGS\""
+CGO_ENABLED=1 go build -ldflags "$GO_LDFLAGS" -tags "$TAGS" -o "$OUT/qrapi-compat$EXE" ./cmd/qrapi-compat
+BUILD_TAGS="$(go version -m "$OUT/qrapi-compat$EXE" | sed -n 's/^[[:space:]]*build[[:space:]]*-tags=//p')"
+if [ "$WITH_UNICORN" = "1" ] && [[ ",$BUILD_TAGS," != *",unicorn,"* ]]; then
+  echo "[error] built binary is missing unicorn tag: $BUILD_TAGS"
+  exit 1
 fi
-
-echo "[ok] built into $OUT:"
-ls -la "$OUT/qsign-web$EXE"
+if [ "$WITH_DYNARMIC" = "1" ] && [[ ",$BUILD_TAGS," != *",dynarmic,"* ]]; then
+  echo "[error] built binary is missing dynarmic tag: $BUILD_TAGS"
+  exit 1
+fi
+echo "[ok] built $OUT/qrapi-compat$EXE"

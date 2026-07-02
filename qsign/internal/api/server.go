@@ -93,6 +93,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/sessions", getOrPost(s.handleSessionStatus))
 	mux.HandleFunc("/stats", getOrPost(s.handleStats))
 	mux.HandleFunc("/stats/users", getOrPost(s.handleUserStats))
+	mux.HandleFunc("/stats/recent", getOrPost(s.handleRecentStats))
 	mux.HandleFunc("/stats.html", getOrPost(s.handleStatsHTML))
 	mux.HandleFunc("/health", getOrPost(s.handleHealth))
 	return s.withStats(mux)

@@ -17,6 +17,7 @@ func registerChannelHandlers(r *Registry) {
 	r.RegisterVoid("com/tencent/mobileqq/fe/IFEKitLog->d(Ljava/lang/String;ILjava/lang/String;)V", func(ctx *CallContext) {
 		recordIFEKitLog(ctx, "debug")
 	})
+	r.RegisterVoid("com/tencent/mobileqq/dt/Dtn->initLog(Lcom/tencent/mobileqq/fe/IFEKitLog;)V", func(ctx *CallContext) {})
 	r.RegisterVoid("com/tencent/mobileqq/channel/ChannelProxy->sendMessage(Ljava/lang/String;[BJ)V", func(ctx *CallContext) {
 		if ctx.State == nil || ctx.State.AddPacket == nil {
 			return
