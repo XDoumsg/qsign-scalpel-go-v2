@@ -10,13 +10,9 @@ func (m *Manager) startReaper() {
 	if m == nil || m.idleTTL <= 0 {
 		return
 	}
-	interval := m.idleTTL / 2
-	if interval < time.Second {
-		interval = time.Second
-	}
 	m.stopReaper = make(chan struct{})
 	m.reaperDone = make(chan struct{})
-	go m.reapIdleLoop(interval)
+	go m.reapIdleLoop(time.Second)
 }
 
 func (m *Manager) reapIdleLoop(interval time.Duration) {

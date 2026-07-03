@@ -49,16 +49,12 @@ func (m *Manager) startPrestart() {
 	for _, version := range versions {
 		m.requestPrestartFill(version)
 	}
-	go m.prestartLoop(ttl)
+	go m.prestartLoop()
 }
 
-func (m *Manager) prestartLoop(ttl time.Duration) {
+func (m *Manager) prestartLoop() {
 	defer close(m.prestartDone)
-	interval := ttl / 2
-	if interval < time.Second {
-		interval = time.Second
-	}
-	ticker := time.NewTicker(interval)
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		select {
