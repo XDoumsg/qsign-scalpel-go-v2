@@ -148,20 +148,9 @@ func (m *Manager) Close() error {
 }
 
 func (m *Manager) sessionKey(envData env.Data, protocol config.Protocol) key {
-	k := key{Version: protocol.Version}
-	if m != nil && m.cfg != nil && m.cfg.ShareToken {
-		if envData.UIN == 0 {
-			k.ClientIP = envData.ClientIP
-			return k
-		}
-		k.UIN = envData.UIN
-		return k
+	return key{
+		UIN:      envData.UIN,
+		ClientIP: envData.ClientIP,
+		Version:  protocol.Version,
 	}
-	k.UIN = envData.UIN
-	k.AndroidID = envData.AndroidID
-	k.GUID = envData.GUID
-	if envData.UIN == 0 {
-		k.ClientIP = envData.ClientIP
-	}
-	return k
 }
