@@ -46,6 +46,29 @@ func TestCollectorAggregatesAndQueries(t *testing.T) {
 	}
 }
 
+func TestCollectorUsersDefaultsToLatestTwentyRows(t *testing.T) {
+	collector := newTestCollector(t, config.StatsConfig{Enable: true})
+	for i := int64(0); i < 25; i++ {
+		collector.Record(Record{Route: "/sign", Method: "POST", Status: 200, Code: 0, ElapsedMS: 10, UIN: 10000 + i, Version: "9.1.55", HasUser: true})
+	}
+
+	users, err := collector.Users(context.Background(), Query{Days: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(users) != 20 {
+		t.Fatalf("default users rows = %d, want 20", len(users))
+	}
+
+	users, err = collector.Users(context.Background(), Query{Days: 1, Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(users) != 5 {
+		t.Fatalf("limited users rows = %d, want 5", len(users))
+	}
+}
+
 func TestCollectorTrendQueries(t *testing.T) {
 	collector := newTestCollector(t, config.StatsConfig{Enable: true})
 	now := time.Now()

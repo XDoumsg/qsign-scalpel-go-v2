@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"qsign/internal/session"
 	"qsign/internal/stats"
 )
 
@@ -31,6 +32,7 @@ type statsHTMLData struct {
 	TrendPath       string
 	TrendMax        int64
 	TrendPoints     []trendSVGPoint
+	SessionPools    []session.PoolStatus
 	Runtime         statsRuntimeStatus
 }
 
@@ -98,6 +100,9 @@ var statsHTMLTemplate = template.Must(template.New("stats").Funcs(template.FuncM
 	},
 	"hasRecentUIN": func(row stats.RecentRow) bool {
 		return row.HasUser || row.UIN != 0
+	},
+	"durationSeconds": func(seconds int64) string {
+		return compactDuration(time.Duration(seconds) * time.Second)
 	},
 }).Parse(statsHTMLTemplateSource))
 
@@ -219,6 +224,7 @@ func (s *Server) handleStatsHTML(w http.ResponseWriter, r *http.Request) {
 				status := provider.Status()
 				data.SessionTotal = status.Total
 				data.MaxSessionCount = status.MaxSessionCount
+				data.SessionPools = status.Pools
 			}
 		}
 		data.RequestTotal = s.Stats.RequestTotal()
@@ -370,6 +376,7 @@ func statsQuery(values map[string]string) stats.Query {
 		Route:   values["route"],
 		Version: values["version"],
 		Period:  statsPeriod(values),
+		Limit:   intValue(values, "limit", 20),
 	}
 	if uin, ok := int64Value(values, "uin"); ok {
 		q.UIN = uin

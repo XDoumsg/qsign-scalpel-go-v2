@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"qsign/internal/config"
 	"qsign/internal/env"
+	"sort"
 	"sync"
 	"time"
 )
@@ -356,7 +357,25 @@ func (m *Manager) Status() Status {
 	st.ReplacingPools = len(m.replacing)
 	st.RegisteredUINCount = len(m.envByUIN)
 	st.Pools = make([]PoolStatus, 0, len(m.sessions))
-	for k, entries := range m.sessions {
+	keys := make([]key, 0, len(m.sessions))
+	for k := range m.sessions {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if a.UIN != b.UIN {
+			return a.UIN < b.UIN
+		}
+		if a.Version != b.Version {
+			return a.Version < b.Version
+		}
+		if a.AndroidID != b.AndroidID {
+			return a.AndroidID < b.AndroidID
+		}
+		return a.GUID < b.GUID
+	})
+	for _, k := range keys {
+		entries := m.sessions[k]
 		pool := PoolStatus{
 			UIN:       k.UIN,
 			AndroidID: k.AndroidID,
@@ -367,9 +386,17 @@ func (m *Manager) Status() Status {
 			NextIndex: m.next[k],
 			Sessions:  make([]SessionStatus, 0, len(entries)),
 		}
-		for i, entry := range entries {
-			ss := SessionStatus{Index: i, UIN: k.UIN, Version: k.Version}
+		for _, entry := range entries {
+			ss := SessionStatus{UIN: k.UIN, Version: k.Version}
 			if entry != nil {
+				if !entry.createdAt.IsZero() {
+					ss.CreatedAtUnix = entry.createdAt.Unix()
+					openFor := now.Sub(entry.createdAt)
+					if openFor > 0 {
+						ss.OpenForSeconds = int64(openFor / time.Second)
+					}
+				}
+				ss.UseCount = entry.useCount
 				if !entry.lastUsed.IsZero() {
 					ss.LastUsedUnix = entry.lastUsed.Unix()
 					idleFor := now.Sub(entry.lastUsed)
@@ -383,7 +410,8 @@ func (m *Manager) Status() Status {
 						ss.ExpiresIdleInSecond = remainingSeconds(m.idleTTL - idleFor)
 					}
 					if m.maxAgeTTL > 0 {
-						ss.ExpiresAgeInSeconds = remainingSeconds(m.maxAgeTTL - idleFor)
+						ageFor := now.Sub(entry.createdAt)
+						ss.ExpiresAgeInSeconds = remainingSeconds(m.maxAgeTTL - ageFor)
 					}
 				}
 				if entry.session != nil {
@@ -411,9 +439,47 @@ func (m *Manager) Status() Status {
 			}
 			pool.Sessions = append(pool.Sessions, ss)
 		}
+		sort.SliceStable(pool.Sessions, func(i, j int) bool {
+			if pool.Sessions[i].UseCount != pool.Sessions[j].UseCount {
+				return pool.Sessions[i].UseCount > pool.Sessions[j].UseCount
+			}
+			return pool.Sessions[i].OpenForSeconds > pool.Sessions[j].OpenForSeconds
+		})
 		st.Pools = append(st.Pools, pool)
 	}
+	sort.SliceStable(st.Pools, func(i, j int) bool {
+		left := poolUseCount(st.Pools[i])
+		right := poolUseCount(st.Pools[j])
+		if left != right {
+			return left > right
+		}
+		if st.Pools[i].UIN != st.Pools[j].UIN {
+			return st.Pools[i].UIN < st.Pools[j].UIN
+		}
+		if st.Pools[i].Version != st.Pools[j].Version {
+			return st.Pools[i].Version < st.Pools[j].Version
+		}
+		if st.Pools[i].AndroidID != st.Pools[j].AndroidID {
+			return st.Pools[i].AndroidID < st.Pools[j].AndroidID
+		}
+		return st.Pools[i].GUID < st.Pools[j].GUID
+	})
+	sessionIndex := 0
+	for poolIndex := range st.Pools {
+		for sessionIdx := range st.Pools[poolIndex].Sessions {
+			st.Pools[poolIndex].Sessions[sessionIdx].Index = sessionIndex
+			sessionIndex++
+		}
+	}
 	return st
+}
+
+func poolUseCount(pool PoolStatus) int64 {
+	var total int64
+	for _, sess := range pool.Sessions {
+		total += sess.UseCount
+	}
+	return total
 }
 
 func remainingSeconds(d time.Duration) int64 {

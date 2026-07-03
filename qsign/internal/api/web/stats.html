@@ -117,6 +117,15 @@ tbody tr:hover { background:#fbfdff; }
     {{else}}<div class="empty">暂无最近记录</div>{{end}}
   </section>
   <section>
+    <h2>会话情况</h2>
+    {{if .SessionPools}}
+    <div class="table-wrap"><table>
+      <thead><tr><th>UIN</th><th>Version</th><th>Index</th><th>Status</th><th class="num">Open</th><th class="num">Use</th><th class="num">Idle</th><th class="num">Idle TTL</th><th class="num">Age TTL</th></tr></thead>
+      <tbody>{{range .SessionPools}}{{$pool := .}}{{range .Sessions}}<tr><td>{{if .UIN}}{{.UIN}}{{else}}{{$pool.UIN}}{{end}}</td><td>{{if .Version}}{{.Version}}{{else}}{{$pool.Version}}{{end}}</td><td>{{.Index}}</td><td>{{if .Closed}}closed{{else if .Busy}}busy{{else}}idle{{end}}</td><td class="num">{{durationSeconds .OpenForSeconds}}</td><td class="num">{{.UseCount}}</td><td class="num">{{durationSeconds .IdleForSeconds}}</td><td class="num">{{durationSeconds .ExpiresIdleInSecond}}</td><td class="num">{{durationSeconds .ExpiresAgeInSeconds}}</td></tr>{{end}}{{end}}</tbody>
+    </table></div>
+    {{else}}<div class="empty">暂无会话</div>{{end}}
+  </section>
+  <section>
     <h2>接口总量</h2>
     {{if .Totals}}
     <div class="table-wrap"><table>
@@ -126,7 +135,7 @@ tbody tr:hover { background:#fbfdff; }
     {{else}}<div class="empty">暂无接口统计</div>{{end}}
   </section>
   <section>
-    <h2>用户版本明细</h2>
+    <h2>用户版本明细 最新 20 条</h2>
     {{if .Users}}
     <div class="table-wrap"><table>
       <thead><tr><th>Day</th><th>UIN</th><th>Version</th><th>Route</th><th>Method</th><th>Status</th><th>Code</th><th class="num">Count</th><th class="num">Avg ms</th><th class="num">Min ms</th><th class="num">Max ms</th></tr></thead>

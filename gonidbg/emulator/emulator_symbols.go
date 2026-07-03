@@ -65,8 +65,16 @@ func (e *Emulator) InitArrayPtrs(m *Module) ([]uint64, error) {
 }
 
 func (e *Emulator) Close() error {
+	for _, f := range e.fibers {
+		if f.ctx != nil {
+			_ = f.ctx.Free()
+			f.ctx = nil
+		}
+	}
 	if e.be != nil {
-		return e.be.Close()
+		err := e.be.Close()
+		e.be = nil
+		return err
 	}
 	return nil
 }

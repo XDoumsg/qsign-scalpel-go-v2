@@ -127,7 +127,7 @@ func TestManagerReplacesExpiredSessionWhenIdle(t *testing.T) {
 	}
 	manager.mu.Lock()
 	if list := manager.sessions[key{UIN: 10086, Version: "9.1.16"}]; len(list) > 0 {
-		list[0].lastUsed = time.Now().Add(-2 * time.Second)
+		list[0].createdAt = time.Now().Add(-2 * time.Second)
 	}
 	manager.mu.Unlock()
 	second, err := manager.Fetch(context.Background(), env.Data{UIN: 10086, AndroidID: "android-a", GUID: "guid-a"}, "9.1.16")
@@ -187,7 +187,7 @@ func TestManagerRotatesExpiredSessionInBackground(t *testing.T) {
 	}
 	manager.mu.Lock()
 	if list := manager.sessions[key{UIN: 10086, Version: "9.1.16"}]; len(list) > 0 {
-		list[0].lastUsed = time.Now().Add(-2 * time.Second)
+		list[0].createdAt = time.Now().Add(-2 * time.Second)
 	}
 	manager.mu.Unlock()
 
@@ -284,10 +284,10 @@ func TestManagerRotationConcurrencyLimitSerializesBackgroundReplacements(t *test
 	}
 	manager.mu.Lock()
 	if list := manager.sessions[key{UIN: 10086, Version: "9.1.16"}]; len(list) > 0 {
-		list[0].lastUsed = time.Now().Add(-2 * time.Second)
+		list[0].createdAt = time.Now().Add(-2 * time.Second)
 	}
 	if list := manager.sessions[key{UIN: 10087, Version: "9.1.35"}]; len(list) > 0 {
-		list[0].lastUsed = time.Now().Add(-2 * time.Second)
+		list[0].createdAt = time.Now().Add(-2 * time.Second)
 	}
 	manager.mu.Unlock()
 

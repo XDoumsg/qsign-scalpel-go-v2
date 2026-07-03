@@ -165,9 +165,12 @@ func TestManagerShareTokenUsesProtocolCountPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	var created []*Session
+	var createdMu sync.Mutex
 	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
 		sess := newSignedSkeleton(opts.Env)
+		createdMu.Lock()
 		created = append(created, sess)
+		createdMu.Unlock()
 		return sess, nil
 	}
 	first, err := manager.Fetch(context.Background(), env.Data{
@@ -202,8 +205,11 @@ func TestManagerShareTokenUsesProtocolCountPool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(created) != 3 {
-		t.Fatalf("created sessions = %d, want 3", len(created))
+	createdMu.Lock()
+	createdCount := len(created)
+	createdMu.Unlock()
+	if createdCount != 3 {
+		t.Fatalf("created sessions = %d, want 3", createdCount)
 	}
 	if first == second || second == third || first == third {
 		t.Fatal("expected first three shared-token fetches to use distinct pooled sessions")

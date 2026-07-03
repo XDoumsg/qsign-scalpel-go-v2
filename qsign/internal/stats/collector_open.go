@@ -238,16 +238,19 @@ func (c *Collector) Users(ctx context.Context, q Query) ([]UserRow, error) {
 		where += " AND version = ?"
 		args = append(args, q.Version)
 	}
+	limit := normalizedLimit(q.Limit, 20)
+	args = append(args, limit)
 	rows, err := c.db.QueryContext(ctx, `
 SELECT day, uin, version, route, method, status, code, count, total_ms / count AS avg_ms, COALESCE(NULLIF(min_ms, 0), max_ms) AS min_ms, max_ms
 FROM request_user_stats
 WHERE `+where+`
-ORDER BY day DESC, uin ASC, version ASC, route ASC, method ASC, status ASC, code ASC`, args...)
+ORDER BY day DESC, uin ASC, version ASC, route ASC, method ASC, status ASC, code ASC
+LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]UserRow, 0)
+	out := make([]UserRow, 0, limit)
 	for rows.Next() {
 		var row UserRow
 		if err := rows.Scan(&row.Day, &row.UIN, &row.Version, &row.Route, &row.Method, &row.Status, &row.Code, &row.Count, &row.AvgMS, &row.MinMS, &row.MaxMS); err != nil {
@@ -266,9 +269,7 @@ func (c *Collector) Recent(ctx context.Context, q Query, limit int) ([]RecentRow
 		return nil, err
 	}
 	q = normalizeQuery(q)
-	if limit <= 0 || limit > 100 {
-		limit = 10
-	}
+	limit = normalizedLimit(limit, 10)
 	args := []any{sinceDayStartUnix(q.Days)}
 	where := "occurred_at >= ?"
 	if q.Route != "" {
@@ -305,6 +306,13 @@ LIMIT ?`, args...)
 		out = append(out, row)
 	}
 	return out, rows.Err()
+}
+
+func normalizedLimit(limit, fallback int) int {
+	if limit <= 0 || limit > 100 {
+		return fallback
+	}
+	return limit
 }
 
 func (c *Collector) Trend(ctx context.Context, q Query) ([]TrendPoint, error) {

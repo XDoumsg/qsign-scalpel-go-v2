@@ -126,7 +126,7 @@ func entriesForSessions(sessions []*Session, lastUsed time.Time) []*sessionEntry
 	entries := make([]*sessionEntry, 0, len(sessions))
 	for _, sess := range sessions {
 		if sess != nil {
-			entries = append(entries, &sessionEntry{session: sess, lastUsed: lastUsed})
+			entries = append(entries, &sessionEntry{session: sess, createdAt: lastUsed, lastUsed: lastUsed})
 		}
 	}
 	return entries
@@ -149,6 +149,7 @@ func (m *Manager) pickLocked(k key, list []*sessionEntry) *Session {
 		m.next[k] = (index + 1) % len(list)
 	}
 	list[index].lastUsed = time.Now()
+	list[index].useCount++
 	return list[index].session
 }
 
@@ -187,8 +188,9 @@ func (m *Manager) pickExpiredLocked(k key, envData env.Data, protocol config.Pro
 	}
 	if repl := m.replacing[k]; repl != nil {
 		for _, entry := range list {
-			if entry != nil && entry.session != nil && time.Since(entry.lastUsed) >= m.maxAgeTTL {
+			if entry != nil && entry.session != nil && time.Since(entry.createdAt) >= m.maxAgeTTL {
 				entry.lastUsed = time.Now()
+				entry.useCount++
 				return entry.session
 			}
 		}
@@ -199,10 +201,11 @@ func (m *Manager) pickExpiredLocked(k key, envData env.Data, protocol config.Pro
 		if entry == nil || entry.session == nil {
 			continue
 		}
-		if now.Sub(entry.lastUsed) < m.maxAgeTTL {
+		if now.Sub(entry.createdAt) < m.maxAgeTTL {
 			continue
 		}
 		entry.lastUsed = now
+		entry.useCount++
 		m.replacing[k] = &sessionReplacement{
 			done:  make(chan struct{}),
 			index: i,
@@ -249,7 +252,10 @@ func (m *Manager) replaceExpiredSession(k key, envData env.Data, protocol config
 	}
 	oldSession := entry.session
 	entry.session = newSession
-	entry.lastUsed = time.Now()
+	now := time.Now()
+	entry.createdAt = now
+	entry.lastUsed = now
+	entry.useCount = 0
 	list[repl.index] = entry
 	if m.next[k] >= len(list) {
 		m.next[k] = 0

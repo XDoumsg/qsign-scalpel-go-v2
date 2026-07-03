@@ -53,6 +53,7 @@ type Query struct {
 	HasUIN  bool
 	Version string
 	Period  string
+	Limit   int
 }
 
 type TotalRow struct {

@@ -49,8 +49,10 @@ type Manager struct {
 }
 
 type sessionEntry struct {
-	session  *Session
-	lastUsed time.Time
+	session   *Session
+	createdAt time.Time
+	lastUsed  time.Time
+	useCount  int64
 }
 
 type evictionCandidate struct {
@@ -105,10 +107,13 @@ type SessionStatus struct {
 	Version             string `json:"version"`
 	Busy                bool   `json:"busy"`
 	Closed              bool   `json:"closed"`
+	CreatedAtUnix       int64  `json:"created_at_unix,omitempty"`
+	OpenForSeconds      int64  `json:"open_for_seconds"`
 	LastUsedUnix        int64  `json:"last_used_unix,omitempty"`
 	IdleForSeconds      int64  `json:"idle_for_seconds"`
 	ExpiresIdleInSecond int64  `json:"expires_idle_in_seconds,omitempty"`
 	ExpiresAgeInSeconds int64  `json:"expires_age_in_seconds,omitempty"`
+	UseCount            int64  `json:"use_count"`
 }
 
 type key struct {
