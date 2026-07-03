@@ -392,11 +392,14 @@ func TestV2EncryptedServerAPICatchAllPassesThroughServerRoutes(t *testing.T) {
 }
 
 func TestV2EncryptedServerAPICatchAllDoesNotRequireAPIKey(t *testing.T) {
-	var gotPath, gotBody string
+	var gotPath string
+	var gotPayload map[string]any
 	upstreamHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		body, _ := io.ReadAll(r.Body)
-		gotBody = string(body)
+		if err := json.Unmarshal(body, &gotPayload); err != nil {
+			t.Fatalf("upstream body=%s err=%v", body, err)
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "success", "data": []string{"wtlogin.login"}})
 	})
 	server, err := NewServer(Config{
@@ -417,8 +420,11 @@ func TestV2EncryptedServerAPICatchAllDoesNotRequireAPIKey(t *testing.T) {
 	if resp.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%x", resp.Code, resp.Body.Bytes())
 	}
-	if gotPath != "/get_cmd_whitelist" || gotBody != `{"uin":10086,"android_id":"xxx","guid":"xxx"}` {
-		t.Fatalf("embedded handler got path=%s body=%s", gotPath, gotBody)
+	if gotPath != "/get_cmd_whitelist" {
+		t.Fatalf("embedded handler got path=%s", gotPath)
+	}
+	if gotPayload["key"] != "secret" || gotPayload["android_id"] != "xxx" || gotPayload["guid"] != "xxx" || gotPayload["uin"] != float64(10086) {
+		t.Fatalf("embedded handler got payload=%+v", gotPayload)
 	}
 	plain := decryptResponse(t, clientCodec, resp.Body.Bytes())
 	var decoded serverResponse
@@ -427,6 +433,76 @@ func TestV2EncryptedServerAPICatchAllDoesNotRequireAPIKey(t *testing.T) {
 	}
 	if decoded.Code != 0 || decoded.Msg != "success" {
 		t.Fatalf("response = %+v", decoded)
+	}
+}
+
+func TestV2EncryptedServerAPICatchAllOverridesClientAPIKey(t *testing.T) {
+	var gotPayload map[string]any
+	upstreamHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(body, &gotPayload); err != nil {
+			t.Fatalf("upstream body=%s err=%v", body, err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "success"})
+	})
+	server, err := NewServer(Config{
+		Upstream:        "http://127.0.0.1:8088",
+		UpstreamHandler: upstreamHandler,
+		APIKey:          "secret",
+		DefaultVersion:  "9.1.55",
+		Timeout:         time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := encryptedRequest(t, `{"key":"wrong","uin":10086,"android_id":"xxx","guid":"xxx"}`)
+
+	req := httptest.NewRequest(http.MethodPost, "/v2/get_cmd_whitelist", strings.NewReader(string(body)))
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%x", resp.Code, resp.Body.Bytes())
+	}
+	if gotPayload["key"] != "secret" {
+		t.Fatalf("embedded handler got payload=%+v", gotPayload)
+	}
+}
+
+func TestV2PlainServerAPIWithXSuffixRequiresAPIKey(t *testing.T) {
+	var gotPaths []string
+	upstreamHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPaths = append(gotPaths, r.URL.Path)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "success", "data": "ok"})
+	})
+	server, err := NewServer(Config{
+		Upstream:        "http://127.0.0.1:8088",
+		UpstreamHandler: upstreamHandler,
+		APIKey:          "secret",
+		DefaultVersion:  "9.1.55",
+		Timeout:         time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/v2/get_cmd_whitelistx?uin=10086&android_id=xxx&guid=xxx", nil)
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("missing key status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if len(gotPaths) != 0 {
+		t.Fatalf("embedded handler should not be called without key: %v", gotPaths)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/v2/get_cmd_whitelistx?key=secret&uin=10086&android_id=xxx&guid=xxx", nil)
+	resp = httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("with key status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if len(gotPaths) != 1 || gotPaths[0] != "/get_cmd_whitelist" {
+		t.Fatalf("embedded handler got paths=%v", gotPaths)
 	}
 }
 

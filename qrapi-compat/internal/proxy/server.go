@@ -269,11 +269,6 @@ func (s *Server) v2ServerAPIHandler(prefix string) http.HandlerFunc {
 		r2.URL = copyRequestURL(r.URL)
 		r2.URL.Path = stripQSignPrefix(r.URL.Path, prefix)
 		if r2.URL.Path == "/" {
-			var ok bool
-			r2, ok = s.authorizeQSignPrefix(w, r2)
-			if !ok {
-				return
-			}
 			if s.upstreamHandler != nil {
 				s.upstreamHandler.ServeHTTP(w, r2)
 				return
@@ -368,7 +363,7 @@ func (s *Server) proxyEncryptedQSign(w http.ResponseWriter, r *http.Request) {
 	target.Path = strings.TrimRight(target.Path, "/") + r.URL.Path
 	target.RawPath = ""
 	target.RawQuery = r.URL.RawQuery
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.String(), bytes.NewReader(plain))
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.String(), bytes.NewReader(s.encryptedUpstreamBody(plain)))
 	if err != nil {
 		writeLegacyJSON(w, http.StatusBadGateway, compat.Failure(compat.CodeServerError, err.Error()))
 		return
@@ -891,9 +886,26 @@ func (s *Server) writeEncryptedRaw(w http.ResponseWriter, envelope *qcrypto.Encr
 }
 
 func (s *Server) applyAPIKey(params url.Values) {
-	if s.apiKey != "" && params.Get("key") == "" {
+	if s.apiKey != "" {
 		params.Set("key", s.apiKey)
 	}
+}
+
+func (s *Server) encryptedUpstreamBody(plain []byte) []byte {
+	apiKey := strings.TrimSpace(s.apiKey)
+	if apiKey == "" {
+		return plain
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(plain, &payload); err != nil {
+		return plain
+	}
+	payload["key"] = apiKey
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return plain
+	}
+	return body
 }
 
 func (s *Server) defaultedProtocolVersion(r *http.Request, version string) string {
