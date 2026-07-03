@@ -14,6 +14,7 @@ import (
 	"qsign/internal/stats"
 	"strings"
 	"testing"
+	"time"
 )
 
 func (f *fakeSession) Sign(_ context.Context, req sign.Request) (*sign.Result, error) {
@@ -261,6 +262,13 @@ func TestSessionStatusRoute(t *testing.T) {
 				Idle:    1,
 				Busy:    1,
 			}},
+			Prestart: []session.PrestartStatus{{
+				Version:  "9.3.15",
+				Target:   1,
+				Ready:    1,
+				Creating: 0,
+				Failed:   0,
+			}},
 		},
 	}
 	server := New(func(context.Context, env.Data, string) (Session, error) {
@@ -289,6 +297,11 @@ func TestSessionStatusRoute(t *testing.T) {
 	first := pools[0].(map[string]any)
 	if first["uin"].(float64) != 10086 || first["version"] != "9.1.55" || first["busy"].(float64) != 1 {
 		t.Fatalf("pool = %+v", first)
+	}
+	prestart := sessionData["prestart"].([]any)
+	firstPrestart := prestart[0].(map[string]any)
+	if firstPrestart["version"] != "9.3.15" || firstPrestart["ready"].(float64) != 1 {
+		t.Fatalf("prestart = %+v", firstPrestart)
 	}
 
 	resp = httptest.NewRecorder()
@@ -439,7 +452,7 @@ func TestStatsHTMLRoute(t *testing.T) {
 		t.Fatalf("content-type=%q", resp.Header().Get("Content-Type"))
 	}
 	body := resp.Body.String()
-	for _, want := range []string{"QSign Stats", "/sign", "10086", "9.1.55", "request trend", "24h", "物理内存", "CPU 负载", "1分钟负载", "SQLite", "20001"} {
+	for _, want := range []string{"QSign 统计", "/sign", "10086", "9.1.55", "请求趋势", "24h", "物理内存", "CPU 负载", "1分钟负载", "SQLite", "20001"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q in body=%s", want, body)
 		}
@@ -479,6 +492,40 @@ func TestStatsHTMLRoute(t *testing.T) {
 	}
 	if rows := statsOut.Data.([]any); len(rows) != 0 {
 		t.Fatalf("stats.html should not be tracked, rows=%+v", rows)
+	}
+}
+
+func TestStatsHTMLPartialIncludesSessionStatusWithoutStatsCollector(t *testing.T) {
+	controller := &fakeSessionController{
+		status: session.Status{
+			Total:           1,
+			MaxSessionCount: 30,
+			Prestart: []session.PrestartStatus{{
+				Version:         "9.3.15",
+				Target:          1,
+				Ready:           1,
+				Creating:        0,
+				LastSuccessUnix: 946684800,
+			}},
+		},
+	}
+	server := New(func(context.Context, env.Data, string) (Session, error) {
+		return &fakeSession{}, nil
+	})
+	server.APIKey = "secret"
+	server.Sessions = controller
+
+	resp := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/stats.html?key=secret&_partial=main", nil)
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	body := resp.Body.String()
+	for _, want := range []string{"预启动状态", "9.3.15", "待命数", "1 / 30", time.Unix(946684800, 0).Format("2006-01-02 15:04:05")} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q in body=%s", want, body)
+		}
 	}
 }
 

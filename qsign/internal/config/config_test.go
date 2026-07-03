@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -30,6 +31,38 @@ func TestLoadKotlinConfig(t *testing.T) {
 	}
 	if protocol.AppID != 537253687 {
 		t.Fatalf("AppID = %d", protocol.AppID)
+	}
+}
+
+func TestLoadPrestartConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	data := []byte(`{
+		"init_version": "9.3.15",
+		"prestart": {
+			"enable": true,
+			"ttl_seconds": 0,
+			"versions": [
+				{"version": "9.3.15", "count": 1},
+				{"version": "8.9.68", "count": 0}
+			]
+		}
+	}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Prestart.Enable {
+		t.Fatal("prestart should be enabled")
+	}
+	if cfg.Prestart.TTLSeconds != 0 {
+		t.Fatalf("ttl_seconds = %d, want raw config value 0", cfg.Prestart.TTLSeconds)
+	}
+	if len(cfg.Prestart.Versions) != 2 || cfg.Prestart.Versions[0].Version != "9.3.15" || cfg.Prestart.Versions[0].Count != 1 {
+		t.Fatalf("prestart versions = %+v", cfg.Prestart.Versions)
 	}
 }
 

@@ -10,12 +10,27 @@ import (
 	"github.com/sisi0318/gonidbg/internal/vfs"
 )
 
-type testBackend struct{ mem map[uint64]byte }
+type testBackend struct {
+	mem    map[uint64]byte
+	maps   []memoryCall
+	unmaps []memoryCall
+}
+
+type memoryCall struct {
+	addr uint64
+	size uint64
+}
 
 func newTestBackend() *testBackend { return &testBackend{mem: map[uint64]byte{}} }
 
-func (b *testBackend) MemMap(uint64, uint64, int) error        { return nil }
-func (b *testBackend) MemUnmap(uint64, uint64) error           { return nil }
+func (b *testBackend) MemMap(addr, size uint64, _ int) error {
+	b.maps = append(b.maps, memoryCall{addr: addr, size: size})
+	return nil
+}
+func (b *testBackend) MemUnmap(addr, size uint64) error {
+	b.unmaps = append(b.unmaps, memoryCall{addr: addr, size: size})
+	return nil
+}
 func (b *testBackend) MemProtect(uint64, uint64, int) error    { return nil }
 func (b *testBackend) RegRead(emu.Reg) (uint64, error)         { return 0, nil }
 func (b *testBackend) RegWrite(emu.Reg, uint64) error          { return nil }
@@ -79,6 +94,23 @@ func TestSysMmapRejectsNonPrivateAndUnalignedOffset(t *testing.T) {
 	}
 	if got := sysMmap(ctx, [6]uint64{0, 0x1000, emu.ProtRead, mapPrivate, ^uint64(0), 1}); got != -EINVAL {
 		t.Fatalf("unaligned offset mmap = %d", got)
+	}
+}
+
+func TestSysBrkUnmapsPagesWhenShrinking(t *testing.T) {
+	be := newTestBackend()
+	ctx := &Context{B: be}
+	if got := sysBrk(ctx, [6]uint64{BrkBase + 0x3000}); got != BrkBase+0x3000 {
+		t.Fatalf("grow brk = 0x%x", got)
+	}
+	if len(be.maps) != 1 || be.maps[0].addr != BrkBase || be.maps[0].size != 0x3000 {
+		t.Fatalf("maps = %+v", be.maps)
+	}
+	if got := sysBrk(ctx, [6]uint64{BrkBase + 0x1000}); got != BrkBase+0x1000 {
+		t.Fatalf("shrink brk = 0x%x", got)
+	}
+	if len(be.unmaps) != 1 || be.unmaps[0].addr != BrkBase+0x1000 || be.unmaps[0].size != 0x2000 {
+		t.Fatalf("unmaps = %+v", be.unmaps)
 	}
 }
 

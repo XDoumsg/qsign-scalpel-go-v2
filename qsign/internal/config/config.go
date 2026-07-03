@@ -8,22 +8,23 @@ import (
 )
 
 type Config struct {
-	Server                          ServerConfig  `json:"server"`
-	Key                             string        `json:"key"`
-	Unidbg                          UnidbgConfig  `json:"unidbg"`
-	CommonFiles                     string        `json:"common_files"`
-	InitVersion                     string        `json:"init_version"`
-	AllowedVersions                 []string      `json:"allowed_versions"`
-	Protocols                       []Protocol    `json:"protocols"`
-	ShareToken                      bool          `json:"share_token"`
-	AutoRegister                    bool          `json:"auto_register"`
-	MaxSessionCount                 int           `json:"max_session_count"`
-	SessionMaxAgeSeconds            int           `json:"session_max_age_seconds"`
-	SessionIdleTimeoutSeconds       int           `json:"session_idle_timeout_seconds"`
-	SessionRotationConcurrencyLimit int           `json:"session_rotation_concurrency_limit"`
-	SignConcurrencyLimit            int           `json:"sign_concurrency_limit"`
-	Stats                           StatsConfig   `json:"stats"`
-	Runtime                         RuntimeConfig `json:"runtime"`
+	Server                          ServerConfig   `json:"server"`
+	Key                             string         `json:"key"`
+	Unidbg                          UnidbgConfig   `json:"unidbg"`
+	CommonFiles                     string         `json:"common_files"`
+	InitVersion                     string         `json:"init_version"`
+	AllowedVersions                 []string       `json:"allowed_versions"`
+	Protocols                       []Protocol     `json:"protocols"`
+	ShareToken                      bool           `json:"share_token"`
+	AutoRegister                    bool           `json:"auto_register"`
+	MaxSessionCount                 int            `json:"max_session_count"`
+	SessionMaxAgeSeconds            int            `json:"session_max_age_seconds"`
+	SessionIdleTimeoutSeconds       int            `json:"session_idle_timeout_seconds"`
+	SessionRotationConcurrencyLimit int            `json:"session_rotation_concurrency_limit"`
+	SignConcurrencyLimit            int            `json:"sign_concurrency_limit"`
+	Prestart                        PrestartConfig `json:"prestart"`
+	Stats                           StatsConfig    `json:"stats"`
+	Runtime                         RuntimeConfig  `json:"runtime"`
 }
 
 type ServerConfig struct {
@@ -49,6 +50,17 @@ type StatsConfig struct {
 
 type RuntimeConfig struct {
 	MemcpyDetection *int `json:"memcpy_detection"`
+}
+
+type PrestartConfig struct {
+	Enable     bool              `json:"enable"`
+	TTLSeconds int               `json:"ttl_seconds"`
+	Versions   []PrestartVersion `json:"versions"`
+}
+
+type PrestartVersion struct {
+	Version string `json:"version"`
+	Count   int    `json:"count"`
 }
 
 type Protocol struct {

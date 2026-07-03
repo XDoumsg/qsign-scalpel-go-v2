@@ -122,14 +122,25 @@ func (m *Manager) Close() error {
 	m.envByUIN = make(map[int64]env.Data)
 	m.replacing = make(map[key]*sessionReplacement)
 	m.rotationGate = nil
+	prestartSessions := m.closePrestartLocked()
 	stop, done, shouldWait := m.stopReaperLocked()
+	prestartStop, prestartDone, shouldWaitPrestart := m.stopPrestartLocked()
 	m.mu.Unlock()
 	if shouldWait {
 		close(stop)
 		<-done
 	}
+	if shouldWaitPrestart {
+		close(prestartStop)
+		<-prestartDone
+	}
 
 	var firstErr error
+	for _, sess := range prestartSessions {
+		if err := sess.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	for _, list := range sessions {
 		for _, sess := range sessionsFromEntries(list) {
 			if err := sess.Close(); err != nil && firstErr == nil {

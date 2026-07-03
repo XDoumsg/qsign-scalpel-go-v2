@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>QSign Stats</title>
+<title>QSign 统计</title>
 <style>
 :root { color-scheme: light; --bg:#f4f6f8; --panel:#fff; --text:#172033; --muted:#64748b; --line:#d9e1ec; --soft:#eef3f8; --accent:#0f766e; --accent-soft:#d9f3ee; --warn:#a16207; --bad:#b91c1c; }
 * { box-sizing: border-box; }
@@ -54,13 +54,13 @@ tbody tr:hover { background:#fbfdff; }
 </head>
 <body>
 <header>
-  <h1>QSign Stats</h1>
+  <h1>QSign 统计</h1>
   <form method="get" action="">
-    <label>Key<input name="key" value="{{.Key}}" autocomplete="off"></label>
-    <label>Days<input name="days" value="{{.Days}}" inputmode="numeric"></label>
-    <label>Route<input name="route" value="{{.Route}}" placeholder="/sign"></label>
+    <label>密钥<input name="key" value="{{.Key}}" autocomplete="off"></label>
+    <label>天数<input name="days" value="{{.Days}}" inputmode="numeric"></label>
+    <label>接口<input name="route" value="{{.Route}}" placeholder="/sign"></label>
     <label>UIN<input name="uin" value="{{.UIN}}" inputmode="numeric"></label>
-    <label>Version<input name="version" value="{{.Version}}" placeholder="9.1.55"></label>
+    <label>版本<input name="version" value="{{.Version}}" placeholder="9.1.55"></label>
     <div class="periods">
       <label><input type="radio" name="period" value="24h" {{periodChecked .Period "24h"}}>24h</label>
       <label><input type="radio" name="period" value="7d" {{periodChecked .Period "7d"}}>7d</label>
@@ -77,30 +77,30 @@ tbody tr:hover { background:#fbfdff; }
     <div class="metric"><span>会话</span><b>{{.SessionTotal}} / {{.MaxSessionCount}}</b></div>
     <div class="metric"><span>物理内存</span><b>{{if .Runtime.HasRSS}}{{.Runtime.RSS}}{{else}}-{{end}}</b><small>Go {{.Runtime.Alloc}} / Sys {{.Runtime.Sys}}</small></div>
     <div class="metric"><span>堆内存</span><b>{{.Runtime.HeapInuse}}</b><small>Next GC {{.Runtime.NextGC}} / GC {{.Runtime.NumGC}}</small></div>
-    <div class="metric"><span>Goroutine</span><b>{{.Runtime.Goroutines}}</b><small>CPU {{.Runtime.CPUCount}} / P {{.Runtime.GOMAXPROCS}}</small></div>
+    <div class="metric"><span>协程数</span><b>{{.Runtime.Goroutines}}</b><small>CPU {{.Runtime.CPUCount}} / P {{.Runtime.GOMAXPROCS}}</small></div>
     <div class="metric"><span>CPU 负载</span><b>{{if .Runtime.HasCPULoad}}{{.Runtime.CPULoad}}{{else}}-{{end}}</b><small>1 / 5 / 15 分钟</small></div>
     <div class="metric"><span>运行时长</span><b>{{.Runtime.Uptime}}</b><small>SQLite {{.Runtime.DBSize}}</small></div>
-    <div class="metric"><span>1分钟负载</span><b>{{.Runtime.Last1Minute.Count}}</b><small>avg {{.Runtime.Last1Minute.AvgMS}} ms / max {{.Runtime.Last1Minute.MaxMS}} ms</small></div>
-    <div class="metric"><span>5分钟负载</span><b>{{.Runtime.Last5Minutes.Count}}</b><small>avg {{.Runtime.Last5Minutes.AvgMS}} ms / max {{.Runtime.Last5Minutes.MaxMS}} ms</small></div>
+    <div class="metric"><span>1分钟负载</span><b>{{.Runtime.Last1Minute.Count}}</b><small>平均 {{.Runtime.Last1Minute.AvgMS}} ms / 最大 {{.Runtime.Last1Minute.MaxMS}} ms</small></div>
+    <div class="metric"><span>5分钟负载</span><b>{{.Runtime.Last5Minutes.Count}}</b><small>平均 {{.Runtime.Last5Minutes.AvgMS}} ms / 最大 {{.Runtime.Last5Minutes.MaxMS}} ms</small></div>
   </div>
   <section>
     <h2>请求趋势</h2>
     {{if .Trend}}
     <div class="chart">
       <div class="chart-head"><span>{{.Period}}</span><span>峰值 {{.TrendMax}}</span></div>
-      <svg viewBox="0 0 1000 240" preserveAspectRatio="none" role="img" aria-label="request trend">
+      <svg viewBox="0 0 1000 240" preserveAspectRatio="none" role="img" aria-label="请求趋势">
         <line class="axis" x1="30" y1="210" x2="980" y2="210"></line>
         <line class="axis" x1="30" y1="20" x2="30" y2="210"></line>
         <path class="line" d="{{.TrendPath}}"></path>
         {{range .TrendPoints}}<g class="trend-point">
-          <circle class="hit" cx="{{.X}}" cy="{{.Y}}" r="18"><title>{{.Label}}&#10;count: {{.Count}}&#10;avg: {{.AvgMS}} ms&#10;min: {{.MinMS}} ms&#10;max: {{.MaxMS}} ms</title></circle>
+          <circle class="hit" cx="{{.X}}" cy="{{.Y}}" r="18"><title>{{.Label}}&#10;次数: {{.Count}}&#10;平均: {{.AvgMS}} ms&#10;最小: {{.MinMS}} ms&#10;最大: {{.MaxMS}} ms</title></circle>
           <circle class="dot" cx="{{.X}}" cy="{{.Y}}" r="4"></circle>
           <g class="tooltip">
             <rect x="{{.TooltipX}}" y="{{.TooltipY}}" width="178" height="76"></rect>
             <text x="{{.TextX}}" y="{{.TextY1}}">{{.Label}}</text>
-            <text x="{{.TextX}}" y="{{.TextY2}}">count: {{.Count}}</text>
-            <text x="{{.TextX}}" y="{{.TextY3}}">avg: {{.AvgMS}} ms</text>
-            <text x="{{.TextX}}" y="{{.TextY4}}">min/max: {{.MinMS}} / {{.MaxMS}} ms</text>
+            <text x="{{.TextX}}" y="{{.TextY2}}">次数: {{.Count}}</text>
+            <text x="{{.TextX}}" y="{{.TextY3}}">平均: {{.AvgMS}} ms</text>
+            <text x="{{.TextX}}" y="{{.TextY4}}">最小/最大: {{.MinMS}} / {{.MaxMS}} ms</text>
           </g>
         </g>{{end}}
       </svg>
@@ -111,16 +111,25 @@ tbody tr:hover { background:#fbfdff; }
     <h2>最近 10 条记录</h2>
     {{if .Recent}}
     <div class="table-wrap"><table>
-      <thead><tr><th>Time</th><th>Route</th><th>Cmd</th><th>Method</th><th>Status</th><th>Code</th><th>UIN</th><th>Version</th><th class="num">Elapsed ms</th></tr></thead>
+      <thead><tr><th>时间</th><th>接口</th><th>命令</th><th>方法</th><th>状态</th><th>代码</th><th>UIN</th><th>版本</th><th class="num">耗时 ms</th></tr></thead>
       <tbody>{{range .Recent}}<tr><td>{{.OccurredAt}}</td><td>{{.Route}}</td><td>{{.Cmd}}</td><td>{{.Method}}</td><td class="{{statusClass .Status}}">{{.Status}}</td><td>{{.Code}}</td><td>{{if hasRecentUIN .}}{{.UIN}}{{end}}</td><td>{{.Version}}</td><td class="num">{{.ElapsedMS}}</td></tr>{{end}}</tbody>
     </table></div>
     {{else}}<div class="empty">暂无最近记录</div>{{end}}
   </section>
   <section>
+    <h2>预启动状态</h2>
+    {{if .Prestart}}
+    <div class="table-wrap"><table>
+      <thead><tr><th>版本</th><th class="num">目标数</th><th class="num">待命数</th><th class="num">创建中</th><th class="num">已过期</th><th class="num">失败数</th><th>最近错误</th><th class="num">最近成功</th></tr></thead>
+      <tbody>{{range .Prestart}}<tr><td>{{.Version}}</td><td class="num">{{.Target}}</td><td class="num">{{.Ready}}</td><td class="num">{{.Creating}}</td><td class="num">{{.Expired}}</td><td class="num">{{.Failed}}</td><td>{{.LastError}}</td><td class="num">{{unixDateTime .LastSuccessUnix}}</td></tr>{{end}}</tbody>
+    </table></div>
+    {{else}}<div class="empty">未启用预启动</div>{{end}}
+  </section>
+  <section>
     <h2>会话情况</h2>
     {{if .SessionPools}}
     <div class="table-wrap"><table>
-      <thead><tr><th>UIN</th><th>Version</th><th>Index</th><th>Status</th><th>Last Cmd</th><th class="num">Last Code</th><th class="num">Last ms</th><th class="num">Open</th><th class="num">Use</th><th class="num">Idle</th><th class="num">Idle TTL</th><th class="num">Age TTL</th></tr></thead>
+      <thead><tr><th>UIN</th><th>版本</th><th>序号</th><th>状态</th><th>最近命令</th><th class="num">最近代码</th><th class="num">最近耗时</th><th class="num">运行时长</th><th class="num">使用次数</th><th class="num">空闲时长</th><th class="num">空闲剩余</th><th class="num">寿命剩余</th></tr></thead>
       <tbody>{{range .SessionPools}}{{$pool := .}}{{range .Sessions}}<tr><td>{{if .UIN}}{{.UIN}}{{else}}{{$pool.UIN}}{{end}}</td><td>{{if .Version}}{{.Version}}{{else}}{{$pool.Version}}{{end}}</td><td>{{.Index}}</td><td>{{if .Closed}}closed{{else if .Busy}}busy{{else}}idle{{end}}</td><td>{{.LastCmd}}</td><td class="num">{{.LastCode}}</td><td class="num">{{.LastElapsedMS}}</td><td class="num">{{durationSeconds .OpenForSeconds}}</td><td class="num">{{.UseCount}}</td><td class="num">{{durationSeconds .IdleForSeconds}}</td><td class="num">{{durationSeconds .ExpiresIdleInSecond}}</td><td class="num">{{durationSeconds .ExpiresAgeInSeconds}}</td></tr>{{end}}{{end}}</tbody>
     </table></div>
     {{else}}<div class="empty">暂无会话</div>{{end}}
@@ -129,7 +138,7 @@ tbody tr:hover { background:#fbfdff; }
     <h2>接口总量</h2>
     {{if .Totals}}
     <div class="table-wrap"><table>
-      <thead><tr><th>Day</th><th>Route</th><th>Method</th><th>Status</th><th>Code</th><th class="num">Count</th><th class="num">Avg ms</th><th class="num">Min ms</th><th class="num">Max ms</th></tr></thead>
+      <thead><tr><th>日期</th><th>接口</th><th>方法</th><th>状态</th><th>代码</th><th class="num">次数</th><th class="num">平均 ms</th><th class="num">最小 ms</th><th class="num">最大 ms</th></tr></thead>
       <tbody>{{range .Totals}}<tr><td>{{.Day}}</td><td>{{.Route}}</td><td>{{.Method}}</td><td class="{{statusClass .Status}}">{{.Status}}</td><td>{{.Code}}</td><td class="num">{{.Count}}</td><td class="num">{{.AvgMS}}</td><td class="num">{{.MinMS}}</td><td class="num">{{.MaxMS}}</td></tr>{{end}}</tbody>
     </table></div>
     {{else}}<div class="empty">暂无接口统计</div>{{end}}
@@ -138,7 +147,7 @@ tbody tr:hover { background:#fbfdff; }
     <h2>用户版本明细 最新 20 条</h2>
     {{if .Users}}
     <div class="table-wrap"><table>
-      <thead><tr><th>Day</th><th>UIN</th><th>Version</th><th>Route</th><th>Method</th><th>Status</th><th>Code</th><th class="num">Count</th><th class="num">Avg ms</th><th class="num">Min ms</th><th class="num">Max ms</th></tr></thead>
+      <thead><tr><th>日期</th><th>UIN</th><th>版本</th><th>接口</th><th>方法</th><th>状态</th><th>代码</th><th class="num">次数</th><th class="num">平均 ms</th><th class="num">最小 ms</th><th class="num">最大 ms</th></tr></thead>
       <tbody>{{range .Users}}<tr><td>{{.Day}}</td><td>{{.UIN}}</td><td>{{.Version}}</td><td>{{.Route}}</td><td>{{.Method}}</td><td class="{{statusClass .Status}}">{{.Status}}</td><td>{{.Code}}</td><td class="num">{{.Count}}</td><td class="num">{{.AvgMS}}</td><td class="num">{{.MinMS}}</td><td class="num">{{.MaxMS}}</td></tr>{{end}}</tbody>
     </table></div>
     {{else}}<div class="empty">暂无用户统计</div>{{end}}

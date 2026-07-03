@@ -34,16 +34,21 @@ type Manager struct {
 	maxAgeTTL  time.Duration
 	maxSession int
 
-	mu            sync.Mutex
-	sessions      map[key][]*sessionEntry
-	next          map[key]int
-	envByUIN      map[int64]env.Data
-	creating      map[key]*createCall
-	replacing     map[key]*sessionReplacement
-	rotationGate  chan struct{}
-	stopReaper    chan struct{}
-	reaperDone    chan struct{}
-	reaperStopped bool
+	mu              sync.Mutex
+	sessions        map[key][]*sessionEntry
+	next            map[key]int
+	envByUIN        map[int64]env.Data
+	creating        map[key]*createCall
+	replacing       map[key]*sessionReplacement
+	rotationGate    chan struct{}
+	stopReaper      chan struct{}
+	reaperDone      chan struct{}
+	reaperStopped   bool
+	prestart        map[string]*prestartPool
+	prestartTTL     time.Duration
+	stopPrestart    chan struct{}
+	prestartDone    chan struct{}
+	prestartStopped bool
 
 	newSession func(context.Context, Options) (*Session, error)
 }
@@ -73,17 +78,40 @@ type sessionReplacement struct {
 	old   *Session
 }
 
+type prestartPool struct {
+	version         string
+	target          int
+	ready           []*sessionEntry
+	creating        int
+	expired         int64
+	failed          int64
+	lastError       string
+	lastSuccessUnix int64
+}
+
 type Status struct {
-	Total                    int          `json:"total"`
-	MaxSessionCount          int          `json:"max_session_count"`
-	IdleTimeoutSeconds       int64        `json:"session_idle_timeout_seconds"`
-	MaxAgeSeconds            int64        `json:"session_max_age_seconds"`
-	ShareToken               bool         `json:"share_token"`
-	RotationConcurrencyLimit int          `json:"session_rotation_concurrency_limit"`
-	CreatingPools            int          `json:"creating_pools"`
-	ReplacingPools           int          `json:"replacing_pools"`
-	RegisteredUINCount       int          `json:"registered_uin_count"`
-	Pools                    []PoolStatus `json:"pools"`
+	Total                    int              `json:"total"`
+	MaxSessionCount          int              `json:"max_session_count"`
+	IdleTimeoutSeconds       int64            `json:"session_idle_timeout_seconds"`
+	MaxAgeSeconds            int64            `json:"session_max_age_seconds"`
+	ShareToken               bool             `json:"share_token"`
+	RotationConcurrencyLimit int              `json:"session_rotation_concurrency_limit"`
+	CreatingPools            int              `json:"creating_pools"`
+	ReplacingPools           int              `json:"replacing_pools"`
+	RegisteredUINCount       int              `json:"registered_uin_count"`
+	Pools                    []PoolStatus     `json:"pools"`
+	Prestart                 []PrestartStatus `json:"prestart,omitempty"`
+}
+
+type PrestartStatus struct {
+	Version         string `json:"version"`
+	Target          int    `json:"target"`
+	Ready           int    `json:"ready"`
+	Creating        int    `json:"creating"`
+	Expired         int64  `json:"expired"`
+	Failed          int64  `json:"failed"`
+	LastError       string `json:"last_error,omitempty"`
+	LastSuccessUnix int64  `json:"last_success_unix,omitempty"`
 }
 
 type PoolStatus struct {

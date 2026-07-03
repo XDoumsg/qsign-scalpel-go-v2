@@ -219,9 +219,9 @@ func (m *Manager) pickExpiredLocked(k key, envData env.Data, protocol config.Pro
 
 func (m *Manager) replaceExpiredSession(k key, envData env.Data, protocol config.Protocol, repl *sessionReplacement) {
 	defer close(repl.done)
-	if m.rotationGate != nil {
-		m.rotationGate <- struct{}{}
-		defer func() { <-m.rotationGate }()
+	if gate := m.rotationGate; gate != nil {
+		gate <- struct{}{}
+		defer func() { <-gate }()
 	}
 	newSession, err := m.newSession(context.Background(), m.sessionOptions(envData, protocol))
 	if err != nil {

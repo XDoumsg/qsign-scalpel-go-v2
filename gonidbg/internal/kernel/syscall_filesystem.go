@@ -206,6 +206,10 @@ func sysBrk(c *Context, a [6]uint64) int64 {
 		if err := c.B.MemMap(lo, hi-lo, emu.ProtRead|emu.ProtWrite); err != nil {
 			return int64(c.brkCur)
 		}
+	} else if hi < lo {
+		if err := c.B.MemUnmap(hi, lo-hi); err != nil {
+			return int64(c.brkCur)
+		}
 	}
 	c.brkCur = want
 	return int64(want)

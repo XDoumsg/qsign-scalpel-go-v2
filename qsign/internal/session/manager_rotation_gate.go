@@ -43,10 +43,12 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		envByUIN:     make(map[int64]env.Data),
 		creating:     make(map[key]*createCall),
 		replacing:    make(map[key]*sessionReplacement),
+		prestart:     make(map[string]*prestartPool),
 		rotationGate: makeRotationGate(opts.Config.SessionRotationConcurrencyLimit),
 		newSession:   New,
 	}
 	m.startReaper()
+	m.startPrestart()
 	return m, nil
 }
 
@@ -155,6 +157,27 @@ func (m *Manager) Get(ctx context.Context, envData env.Data, version string) (*S
 			}
 		}
 		return sess, nil
+	}
+	if sess := m.popPrestartLocked(protocol.Version); sess != nil {
+		now := time.Now()
+		m.sessions[k] = []*sessionEntry{{session: sess, createdAt: now, lastUsed: now, useCount: 1}}
+		m.next[k] = 0
+		m.mu.Unlock()
+		if err := sess.SetEnv(ctx, envData); err != nil {
+			_ = sess.Close()
+			m.mu.Lock()
+			if list := m.sessions[k]; len(list) == 1 && list[0].session == sess {
+				delete(m.sessions, k)
+				delete(m.next, k)
+			}
+			m.recordPrestartFailureLocked(protocol.Version, err)
+			m.mu.Unlock()
+			m.requestPrestartFill(protocol.Version)
+			m.mu.Lock()
+		} else {
+			m.requestPrestartFill(protocol.Version)
+			return sess, nil
+		}
 	}
 	if call := m.creating[k]; call != nil {
 		m.mu.Unlock()
@@ -356,6 +379,7 @@ func (m *Manager) Status() Status {
 	st.CreatingPools = len(m.creating)
 	st.ReplacingPools = len(m.replacing)
 	st.RegisteredUINCount = len(m.envByUIN)
+	st.Prestart = m.prestartStatusesLocked()
 	st.Pools = make([]PoolStatus, 0, len(m.sessions))
 	keys := make([]key, 0, len(m.sessions))
 	for k := range m.sessions {

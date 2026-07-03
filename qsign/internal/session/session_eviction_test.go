@@ -333,6 +333,284 @@ func TestManagerRotationConcurrencyLimitSerializesBackgroundReplacements(t *test
 	}
 }
 
+func TestManagerConsumesPrestartSessionAndRefills(t *testing.T) {
+	cfg := testPrestartConfig()
+	manager, err := NewManager(ManagerOptions{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+
+	var created atomic.Int32
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		created.Add(1)
+		return newSignedSkeleton(opts.Env), nil
+	}
+	protocol := cfg.Protocols[0]
+	standby := newSignedSkeleton(manager.prestartEnv(protocol))
+	manager.mu.Lock()
+	manager.prestart[protocol.Version] = &prestartPool{
+		version: protocol.Version,
+		target:  1,
+		ready: []*sessionEntry{{
+			session:   standby,
+			createdAt: time.Now(),
+			lastUsed:  time.Now(),
+		}},
+	}
+	manager.mu.Unlock()
+
+	got, err := manager.Fetch(context.Background(), env.Data{UIN: 10086, AndroidID: "android-a", GUID: "guid-a"}, protocol.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != standby {
+		t.Fatal("expected fetch to consume the standby session")
+	}
+	if got.Env.UIN != 10086 || got.Env.AndroidID != "android-a" || got.Env.GUID != "guid-a" {
+		t.Fatalf("standby env was not rebound: %+v", got.Env)
+	}
+	waitForTest(t, time.Second, func() bool {
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+		return created.Load() == 1 && len(manager.prestart[protocol.Version].ready) == 1
+	})
+	status := manager.Status()
+	if status.Total != 1 {
+		t.Fatalf("total = %d, want active sessions only", status.Total)
+	}
+	if len(status.Prestart) != 1 || status.Prestart[0].Ready != 1 || status.Prestart[0].Target != 1 {
+		t.Fatalf("prestart status = %+v", status.Prestart)
+	}
+}
+
+func TestManagerDoesNotUsePrestartForUnconfiguredVersion(t *testing.T) {
+	cfg := testPrestartConfig()
+	cfg.Protocols = append(cfg.Protocols, config.Protocol{
+		Version: "9.1.35",
+		Path:    "library/9.1.35",
+		Qua:     "V1_AND_SQ_9.1.35_8032_YYB_D",
+		Count:   1,
+	})
+	manager, err := NewManager(ManagerOptions{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+
+	protocol := cfg.Protocols[0]
+	standby := newSignedSkeleton(manager.prestartEnv(protocol))
+	var created atomic.Int32
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		created.Add(1)
+		return newSignedSkeleton(opts.Env), nil
+	}
+	manager.mu.Lock()
+	manager.prestart[protocol.Version] = &prestartPool{
+		version: protocol.Version,
+		target:  1,
+		ready: []*sessionEntry{{
+			session:   standby,
+			createdAt: time.Now(),
+			lastUsed:  time.Now(),
+		}},
+	}
+	manager.mu.Unlock()
+
+	got, err := manager.Fetch(context.Background(), env.Data{UIN: 10087, AndroidID: "android-b", GUID: "guid-b"}, "9.1.35")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == standby {
+		t.Fatal("unexpectedly consumed standby from a different version")
+	}
+	if created.Load() != 1 {
+		t.Fatalf("created = %d, want normal session creation", created.Load())
+	}
+	manager.mu.Lock()
+	ready := len(manager.prestart[protocol.Version].ready)
+	manager.mu.Unlock()
+	if ready != 1 {
+		t.Fatalf("prestart ready = %d, want 1", ready)
+	}
+}
+
+func TestManagerPrestartTTLReplacesBeforeClosingOld(t *testing.T) {
+	cfg := testPrestartConfig()
+	manager, err := NewManager(ManagerOptions{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+
+	protocol := cfg.Protocols[0]
+	old := newSignedSkeleton(manager.prestartEnv(protocol))
+	release := make(chan struct{})
+	started := make(chan struct{})
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		close(started)
+		<-release
+		return newSignedSkeleton(opts.Env), nil
+	}
+	manager.prestartTTL = time.Second
+	manager.mu.Lock()
+	manager.prestart[protocol.Version] = &prestartPool{
+		version: protocol.Version,
+		target:  1,
+		ready: []*sessionEntry{{
+			session:   old,
+			createdAt: time.Now().Add(-2 * time.Second),
+			lastUsed:  time.Now().Add(-2 * time.Second),
+		}},
+	}
+	manager.mu.Unlock()
+
+	manager.maintainPrestart(time.Now())
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("replacement did not start")
+	}
+	if old.IsClosed() {
+		t.Fatal("old standby closed before replacement was created")
+	}
+	close(release)
+	waitForTest(t, time.Second, func() bool {
+		return old.IsClosed()
+	})
+	status := manager.Status()
+	if len(status.Prestart) != 1 || status.Prestart[0].Ready != 1 || status.Prestart[0].Expired != 1 {
+		t.Fatalf("prestart status = %+v", status.Prestart)
+	}
+}
+
+func TestManagerPrestartFailureRecorded(t *testing.T) {
+	cfg := testPrestartConfig()
+	manager, err := NewManager(ManagerOptions{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+
+	manager.newSession = func(context.Context, Options) (*Session, error) {
+		return nil, fmt.Errorf("boom")
+	}
+	manager.mu.Lock()
+	manager.prestart[cfg.Protocols[0].Version] = &prestartPool{version: cfg.Protocols[0].Version, target: 1}
+	manager.mu.Unlock()
+
+	manager.requestPrestartFill(cfg.Protocols[0].Version)
+	waitForTest(t, time.Second, func() bool {
+		status := manager.Status()
+		return len(status.Prestart) == 1 && status.Prestart[0].Failed == 1
+	})
+	status := manager.Status()
+	if status.Prestart[0].LastError != "boom" {
+		t.Fatalf("last error = %q", status.Prestart[0].LastError)
+	}
+}
+
+func TestManagerPrestartRefillIgnoresMaxSessionCount(t *testing.T) {
+	cfg := testPrestartConfig()
+	cfg.MaxSessionCount = 1
+	manager, err := NewManager(ManagerOptions{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+
+	var created atomic.Int32
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		created.Add(1)
+		return newSignedSkeleton(opts.Env), nil
+	}
+	protocol := cfg.Protocols[0]
+	standby := newSignedSkeleton(manager.prestartEnv(protocol))
+	manager.mu.Lock()
+	manager.prestart[protocol.Version] = &prestartPool{
+		version: protocol.Version,
+		target:  1,
+		ready: []*sessionEntry{{
+			session:   standby,
+			createdAt: time.Now(),
+			lastUsed:  time.Now(),
+		}},
+	}
+	manager.mu.Unlock()
+
+	if _, err := manager.Fetch(context.Background(), env.Data{UIN: 10086, AndroidID: "android-a", GUID: "guid-a"}, protocol.Version); err != nil {
+		t.Fatal(err)
+	}
+	waitForTest(t, time.Second, func() bool {
+		status := manager.Status()
+		return len(status.Prestart) == 1 && status.Prestart[0].Ready == 1
+	})
+	if created.Load() != 1 {
+		t.Fatalf("created = %d, want refill even when ordinary session count is full", created.Load())
+	}
+	status := manager.Status()
+	if status.Total != 1 || status.Prestart[0].Ready != 1 || status.Prestart[0].Failed != 0 || status.Prestart[0].LastError != "" {
+		t.Fatalf("status = %+v", status)
+	}
+}
+
+func TestManagerCloseClosesPrestartSessions(t *testing.T) {
+	cfg := testPrestartConfig()
+	manager, err := NewManager(ManagerOptions{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	protocol := cfg.Protocols[0]
+	standby := newSignedSkeleton(manager.prestartEnv(protocol))
+	manager.mu.Lock()
+	manager.prestart[protocol.Version] = &prestartPool{
+		version: protocol.Version,
+		target:  1,
+		ready: []*sessionEntry{{
+			session:   standby,
+			createdAt: time.Now(),
+			lastUsed:  time.Now(),
+		}},
+	}
+	manager.mu.Unlock()
+
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !standby.IsClosed() {
+		t.Fatal("expected standby session to close")
+	}
+}
+
+func testPrestartConfig() *config.Config {
+	return &config.Config{
+		InitVersion:  "9.1.16",
+		AutoRegister: true,
+		ShareToken:   true,
+		Protocols: []config.Protocol{{
+			Version: "9.1.16",
+			Path:    "library/9.1.16",
+			Qua:     "V1_AND_SQ_9.1.16_8032_YYB_D",
+			Count:   1,
+		}},
+	}
+}
+
+func waitForTest(t *testing.T, timeout time.Duration, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if ok() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ok() {
+		return
+	}
+	t.Fatal("condition was not met before timeout")
+}
+
 func newTestManager(t *testing.T, autoRegister bool, shareToken bool) *Manager {
 	t.Helper()
 	cfg := &config.Config{

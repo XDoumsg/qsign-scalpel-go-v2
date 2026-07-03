@@ -33,6 +33,7 @@ type statsHTMLData struct {
 	TrendMax        int64
 	TrendPoints     []trendSVGPoint
 	SessionPools    []session.PoolStatus
+	Prestart        []session.PrestartStatus
 	Runtime         statsRuntimeStatus
 }
 
@@ -103,6 +104,12 @@ var statsHTMLTemplate = template.Must(template.New("stats").Funcs(template.FuncM
 	},
 	"durationSeconds": func(seconds int64) string {
 		return compactDuration(time.Duration(seconds) * time.Second)
+	},
+	"unixDateTime": func(seconds int64) string {
+		if seconds <= 0 {
+			return "-"
+		}
+		return time.Unix(seconds, 0).Format("2006-01-02 15:04:05")
 	},
 }).Parse(statsHTMLTemplateSource))
 
@@ -219,15 +226,16 @@ func (s *Server) handleStatsHTML(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		data.Runtime = runtimeStatusSnapshot(load)
-		if s.Sessions != nil {
-			if provider, ok := s.Sessions.(SessionStatusProvider); ok {
-				status := provider.Status()
-				data.SessionTotal = status.Total
-				data.MaxSessionCount = status.MaxSessionCount
-				data.SessionPools = status.Pools
-			}
-		}
 		data.RequestTotal = s.Stats.RequestTotal()
+	}
+	if s.Sessions != nil {
+		if provider, ok := s.Sessions.(SessionStatusProvider); ok {
+			status := provider.Status()
+			data.SessionTotal = status.Total
+			data.MaxSessionCount = status.MaxSessionCount
+			data.SessionPools = status.Pools
+			data.Prestart = status.Prestart
+		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
