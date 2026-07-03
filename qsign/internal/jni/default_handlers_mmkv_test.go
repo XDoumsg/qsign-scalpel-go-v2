@@ -78,20 +78,32 @@ func TestMMKVValueUsesKotlinStateBackedBranches(t *testing.T) {
 		t.Fatalf("wvuuid global = %#v", got)
 	}
 
+	for _, tc := range []struct {
+		key  string
+		want string
+	}{
+		{key: "o3_sign_duration_20251016", want: "100"},
+		{key: "o3_sign_enable_20251016", want: "1"},
+		{key: "o3_sign_sample_20251016", want: "9000"},
+		{key: "v_c_d_t_t_202521291719", want: "3"},
+	} {
+		key = vm.NewObject(vm.ResolveClass("java/lang/String"), tc.key)
+		ctx.Args = dvm.NewVaList(vm, []uint64{uint64(key)})
+		if got := handler(ctx).Value; got != tc.want {
+			t.Fatalf("mmKVValue(%s) = %#v, want %q", tc.key, got, tc.want)
+		}
+	}
+
 	key = vm.NewObject(vm.ResolveClass("java/lang/String"), "unexpected")
 	ctx.Args = dvm.NewVaList(vm, []uint64{uint64(key)})
-	if got := handler(ctx).Value; got != "" {
-		t.Fatalf("unsupported mmKVValue = %#v", got)
-	}
+	assertPanics(t, func() { handler(ctx) })
 	if !vm.ExceptionCheck() {
 		t.Fatal("unsupported mmKVValue should set pending exception")
 	}
 	vm.ExceptionClear()
 	key = vm.NewObject(vm.ResolveClass("java/lang/String"), "o3_switch_XXSignPerfTest")
 	ctx.Args = dvm.NewVaList(vm, []uint64{uint64(key)})
-	if got := handler(ctx).Value; got != "" {
-		t.Fatalf("qsec-only key through mmKVValue = %#v", got)
-	}
+	assertPanics(t, func() { handler(ctx) })
 	if !vm.ExceptionCheck() {
 		t.Fatal("qsec-only key through mmKVValue should set pending exception")
 	}
@@ -110,6 +122,7 @@ func TestMMKVValueUsesKotlinStateBackedBranches(t *testing.T) {
 		{key: "HighReliabilityReporterCache", want: ""},
 		{key: "QSEC.P.CONFIG.module.20240618", want: "0"},
 		{key: "ASSIST-LIST-20241209", want: "[]"},
+		{key: "yyb_token_202507301625_1", want: ""},
 	} {
 		key = vm.NewObject(vm.ResolveClass("java/lang/String"), tc.key)
 		ctx.Args = dvm.NewVaList(vm, []uint64{uint64(key)})
@@ -119,18 +132,14 @@ func TestMMKVValueUsesKotlinStateBackedBranches(t *testing.T) {
 	}
 	key = vm.NewObject(vm.ResolveClass("java/lang/String"), "unexpected")
 	ctx.Args = dvm.NewVaList(vm, []uint64{uint64(key)})
-	if got := qsec(ctx).Value; got != "" {
-		t.Fatalf("unsupported mmQsecKVValue = %#v", got)
-	}
+	assertPanics(t, func() { qsec(ctx) })
 	if !vm.ExceptionCheck() {
 		t.Fatal("unsupported mmQsecKVValue should set pending exception")
 	}
 	vm.ExceptionClear()
 	key = vm.NewObject(vm.ResolveClass("java/lang/String"), "DeviceToken-APN-V001")
 	ctx.Args = dvm.NewVaList(vm, []uint64{uint64(key)})
-	if got := qsec(ctx).Value; got != "" {
-		t.Fatalf("mmkv-only key through mmQsecKVValue = %#v", got)
-	}
+	assertPanics(t, func() { qsec(ctx) })
 	if !vm.ExceptionCheck() {
 		t.Fatal("mmkv-only key through mmQsecKVValue should set pending exception")
 	}
@@ -199,6 +208,40 @@ func TestDeepSleepDetectorUsesRandomSeed(t *testing.T) {
 	}
 }
 
+func TestDtcDeviceInfoHandlersMatchKotlin(t *testing.T) {
+	registry := NewDefaultRegistry()
+	vm := dvm.NewVM()
+	globals := map[string]any{"uin": int64(10086)}
+	ctx := &CallContext{
+		VM: vm,
+		State: &State{
+			UIN:       "10000",
+			AndroidID: "FA88CA2833F243C5",
+			GetGlobal: func(key string) (any, bool) {
+				value, ok := globals[key]
+				return value, ok
+			},
+		},
+	}
+
+	cases := map[string]string{
+		"com/tencent/mobileqq/dt/app/Dtc->getNetworkInterfaceNames()Ljava/lang/String;":         "rmnet_data0,dummy0,wlan0,lo",
+		"com/tencent/mobileqq/dt/app/Dtc->getBluetoothInfo()Ljava/lang/String;":                 "",
+		"com/tencent/mobileqq/dt/app/Dtc->getLoginUins(Ljava/lang/String;)Ljava/lang/String;":   "10086",
+		"com/tencent/mobileqq/dt/app/Dtc->getDisplayInfo(Ljava/lang/String;)Ljava/lang/String;": "",
+		"com/tencent/mobileqq/dt/app/Dtc->getAndroidID(Ljava/lang/String;)Ljava/lang/String;":   "FA88CA2833F243C5",
+	}
+	for signature, want := range cases {
+		handler, ok := registry.StaticObject(signature)
+		if !ok {
+			t.Fatalf("missing handler %s", signature)
+		}
+		if got := handler(ctx).Value; got != want {
+			t.Fatalf("%s = %#v, want %q", signature, got, want)
+		}
+	}
+}
+
 func TestSignStackTraceUsesKotlinVersionClassBranch(t *testing.T) {
 	call := "sign"
 	ctx := &CallContext{State: &State{
@@ -245,13 +288,7 @@ func TestStackTraceRejectsUnknownCallLikeKotlin(t *testing.T) {
 	if !ok {
 		t.Fatal("missing getStackTrace handler")
 	}
-	out := handler(&CallContext{VM: vm, State: ctx.State})
-	if out == nil {
-		t.Fatal("expected array object")
-	}
-	if refs, _ := out.Value.([]dvm.Ref); len(refs) != 0 {
-		t.Fatalf("unknown stack call refs = %+v", refs)
-	}
+	assertPanics(t, func() { handler(&CallContext{VM: vm, State: ctx.State}) })
 	if !vm.ExceptionCheck() {
 		t.Fatal("unknown stack call should set a pending exception")
 	}

@@ -18,18 +18,21 @@ func registerChannelHandlers(r *Registry) {
 		recordIFEKitLog(ctx, "debug")
 	})
 	r.RegisterVoid("com/tencent/mobileqq/dt/Dtn->initLog(Lcom/tencent/mobileqq/fe/IFEKitLog;)V", func(ctx *CallContext) {})
-	r.RegisterVoid("com/tencent/mobileqq/channel/ChannelProxy->sendMessage(Ljava/lang/String;[BJ)V", func(ctx *CallContext) {
-		if ctx.State == nil || ctx.State.AddPacket == nil {
-			return
-		}
-		cmd := ctx.Args.GetStringArg(0)
-		dataHex := byteArrayHex(ctx.Args.GetObjectArg(1))
-		callbackID := ctx.Args.GetLongArg(2)
-		if callbackID == -1 {
-			return
-		}
-		ctx.State.AddPacket(cmd, dataHex, callbackID)
-	})
+	r.RegisterVoid("com/tencent/mobileqq/channel/ChannelProxy->sendMessageInner(Ljava/lang/String;[BJ)V", recordChannelPacket)
+	r.RegisterVoid("com/tencent/mobileqq/channel/ChannelProxy->sendMessage(Ljava/lang/String;[BJ)V", recordChannelPacket)
+}
+
+func recordChannelPacket(ctx *CallContext) {
+	if ctx.State == nil || ctx.State.AddPacket == nil {
+		return
+	}
+	cmd := ctx.Args.GetStringArg(0)
+	dataHex := byteArrayHex(ctx.Args.GetObjectArg(1))
+	callbackID := ctx.Args.GetLongArg(2)
+	if callbackID == -1 {
+		return
+	}
+	ctx.State.AddPacket(cmd, dataHex, callbackID)
 }
 
 func recordIFEKitLog(ctx *CallContext, level string) {

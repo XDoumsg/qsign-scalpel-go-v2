@@ -11,11 +11,7 @@ import (
 	"qsign/internal/sign"
 )
 
-func patchExecutableMemcpyPayload(emu *emulator.Emulator, dest uint64, data []byte) bool {
-	region, ok := emu.FindMemoryRegion(dest)
-	if !ok || region.Prot&emulator.ProtExec == 0 {
-		return false
-	}
+func patchExecutableMemcpyPayload(data []byte) bool {
 	patched := false
 	for i := 0; i+4 <= len(data); i += 4 {
 		if isARM64STRB(data[i : i+4]) {

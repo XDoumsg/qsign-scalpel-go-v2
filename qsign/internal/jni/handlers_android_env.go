@@ -96,7 +96,7 @@ func registerAndroidHandlers(r *Registry) {
 		if ctx.VM != nil {
 			ctx.VM.ThrowException(&dvm.Object{Class: ctx.VM.ResolveClass("java/lang/IllegalArgumentException"), Value: "unsupported Settings.System key: " + key})
 		}
-		return &dvm.Object{Class: ctx.VM.ResolveClass("java/lang/String"), Value: ""}
+		panic("unsupported JNI environment for " + ctx.Signature + ": unsupported Settings.System key: " + key)
 	})
 	r.RegisterStaticInt("android/os/Process->myUid()I", func(ctx *CallContext) int32 { return runtimeUID(ctx) })
 }
@@ -154,8 +154,12 @@ func fileAbsolutePath(ctx *CallContext) string {
 }
 
 func androidID(ctx *CallContext) string {
+	return strings.ToLower(androidIDRaw(ctx))
+}
+
+func androidIDRaw(ctx *CallContext) string {
 	if ctx != nil && ctx.State != nil && ctx.State.AndroidID != "" {
-		return strings.ToLower(ctx.State.AndroidID)
+		return ctx.State.AndroidID
 	}
 	return profile.DefaultSmokeInputProfile().AndroidID
 }

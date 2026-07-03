@@ -29,7 +29,7 @@ func (s *Server) handleEnergy(w http.ResponseWriter, r *http.Request) {
 		Salt: salt,
 	})
 	if err != nil {
-		writeError(w, err)
+		writeRequestError(w, r, values, err)
 		return
 	}
 	writeBytesResult(w, result)
@@ -51,7 +51,7 @@ func (s *Server) handleEst(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := sess.GetEst(ctx)
 	if err != nil {
-		writeError(w, err)
+		writeRequestError(w, r, values, err)
 		return
 	}
 	writeBytesResult(w, result)
@@ -78,7 +78,7 @@ func (s *Server) handleXwDebug(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := sess.GetXwDebugID(ctx, values["uin"])
 	if err != nil {
-		writeError(w, err)
+		writeRequestError(w, r, values, err)
 		return
 	}
 	writeBytesResult(w, result)
@@ -109,7 +109,7 @@ func (s *Server) handleByteData(w http.ResponseWriter, r *http.Request) {
 		GUID: firstNonEmpty(values["guid"], input.GUID),
 	})
 	if err != nil {
-		writeError(w, err)
+		writeRequestError(w, r, values, err)
 		return
 	}
 	writeBytesResult(w, result)
@@ -131,7 +131,7 @@ func (s *Server) handleCmdWhiteList(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := sess.CmdWhiteList(ctx)
 	if err != nil {
-		writeError(w, err)
+		writeRequestError(w, r, values, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, response{Code: 0, Msg: "success", Data: result})

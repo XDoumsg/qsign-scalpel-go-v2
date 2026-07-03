@@ -15,6 +15,10 @@ func TestAndroidProperties(t *testing.T) {
 		"ro.build.user":                   "",
 		"ro.build.version.security_patch": "2077-2-29",
 		"gsm.version.baseband":            "MOLY.LR12A.R3.MP.V79.P10",
+		"ro.boot.verifiedbootstate":       "green",
+		"ro.soc.model":                    "SM8150",
+		"ro.soc.id":                       "",
+		"ro.product.model":                "MI 9",
 	}
 	for key, want := range cases {
 		if got := props[key]; got != want {

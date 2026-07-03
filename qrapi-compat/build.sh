@@ -9,6 +9,9 @@ WITH_DYNARMIC="${WITH_DYNARMIC:-1}"
 WITH_UNICORN="${WITH_UNICORN:-1}"
 ENGINE_TAGS="${ENGINE_TAGS:-unicorn}"
 GO_LDFLAGS="${GO_LDFLAGS:--s -w}"
+export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$ROOT/.zig-cache/global}"
+export ZIG_LOCAL_CACHE_DIR="${ZIG_LOCAL_CACHE_DIR:-$ROOT/.zig-cache/local}"
+mkdir -p "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR"
 
 command -v go >/dev/null || { echo "need 'go' in PATH"; exit 1; }
 command -v zig >/dev/null || { echo "need 'zig' in PATH"; exit 1; }
@@ -41,6 +44,7 @@ ZIG_TARGET_VALUE=""
 VENDOR_SUFFIX=""
 EXE=""
 SDK_FLAG=""
+DARWIN_SYSTEM_LDFLAGS=""
 
 case "$TARGET" in
   native|"")
@@ -68,7 +72,9 @@ case "$TARGET" in
     GOARCH_VALUE=arm64
     ZIG_TARGET_VALUE=aarch64-macos
     VENDOR_SUFFIX="/darwin-arm64"
-    SDK_FLAG="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null | sed 's/^/-isysroot /')"
+    SDK_PATH="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)"
+    [ -n "$SDK_PATH" ] && SDK_FLAG="-isysroot $SDK_PATH"
+    [ -n "${SDK_PATH:-}" ] && DARWIN_SYSTEM_LDFLAGS="-L$SDK_PATH/usr/lib -F$SDK_PATH/System/Library/Frameworks"
     ;;
   windows-amd64)
     GOOS_VALUE=windows
@@ -93,13 +99,25 @@ if [ "$TARGET" != "native" ] && [ "$OUT" = "bin" ]; then
 fi
 mkdir -p "$OUT"
 
+UC_VENDOR_WAS_SET="${UC_VENDOR+x}"
+DYN_VENDOR_WAS_SET="${DYN_VENDOR+x}"
 UC_VENDOR="${UC_VENDOR:-$ROOT/third_party/vendor/unicorn$VENDOR_SUFFIX}"
 DYN_VENDOR="${DYN_VENDOR:-$ROOT/third_party/vendor/dynarmic$VENDOR_SUFFIX}"
+UC_VENDOR_CUSTOM="${UC_VENDOR_CUSTOM:-$([ -n "$UC_VENDOR_WAS_SET" ] && echo 1 || echo 0)}"
+DYN_VENDOR_CUSTOM="${DYN_VENDOR_CUSTOM:-$([ -n "$DYN_VENDOR_WAS_SET" ] && echo 1 || echo 0)}"
+UC_BUILD_TARGET="$TARGET"
+DYN_BUILD_TARGET="$TARGET"
 if [ "$TARGET" = "windows-amd64" ] && [ ! -d "$UC_VENDOR/include/unicorn" ] && [ -d "$ROOT/third_party/vendor/unicorn/include/unicorn" ]; then
   UC_VENDOR="$ROOT/third_party/vendor/unicorn"
+  UC_VENDOR_CUSTOM=1
 fi
-if [ "$TARGET" = "darwin-arm64" ] && [ "$(go env GOOS)" = "darwin" ] && [ "$(go env GOARCH)" = "arm64" ] && [ -f "$ROOT/third_party/vendor/dynarmic/lib/libdynarmic.a" ]; then
+if [ -z "$UC_VENDOR_WAS_SET" ] && [ "$TARGET" = "darwin-arm64" ] && [ "$(go env GOOS)" = "darwin" ] && [ "$(go env GOARCH)" = "arm64" ]; then
+  UC_VENDOR="$ROOT/third_party/vendor/unicorn"
+  UC_BUILD_TARGET="native"
+fi
+if [ -z "$DYN_VENDOR_WAS_SET" ] && [ "$TARGET" = "darwin-arm64" ] && [ "$(go env GOOS)" = "darwin" ] && [ "$(go env GOARCH)" = "arm64" ]; then
   DYN_VENDOR="$ROOT/third_party/vendor/dynarmic"
+  DYN_BUILD_TARGET="native"
 fi
 
 if [ "$GOOS_VALUE" = "android" ] && [ "$GOARCH_VALUE" = "arm64" ]; then
@@ -118,7 +136,7 @@ if [ "$GOOS_VALUE" = "android" ] && [ "$GOARCH_VALUE" = "arm64" ]; then
     GO_LDFLAGS="$GO_LDFLAGS -linkmode external"
   fi
   if [[ "$GO_LDFLAGS" != *"-extld="* ]]; then
-    GO_LDFLAGS="$GO_LDFLAGS -extld=$CXX"
+    GO_LDFLAGS="$GO_LDFLAGS -extld=$CC"
   fi
   if [[ "$GO_LDFLAGS" != *"-static-libstdc++"* ]]; then
     GO_LDFLAGS="$GO_LDFLAGS -extldflags=-static-libstdc++"
@@ -126,9 +144,6 @@ if [ "$GOOS_VALUE" = "android" ] && [ "$GOARCH_VALUE" = "arm64" ]; then
   if [[ "$GO_LDFLAGS" != *"rpath,\\\$ORIGIN"* ]]; then
     GO_LDFLAGS="$GO_LDFLAGS -extldflags=-Wl,-rpath,\\\$ORIGIN"
   fi
-elif [ "$GOOS_VALUE" = "darwin" ] && [ "$(go env GOOS)" = "darwin" ]; then
-  export CC="${CC:-$(xcrun --find clang) $ZFLAG}"
-  export CXX="${CXX:-$(xcrun --find clang++) $ZFLAG}"
 else
   export CC="${CC:-zig cc $ZFLAG}"
   export CXX="${CXX:-zig c++ $ZFLAG}"
@@ -136,6 +151,13 @@ fi
 
 TAGS=""
 if [ "$WITH_UNICORN" = "1" ]; then
+  if [ "$UC_VENDOR_CUSTOM" != "1" ]; then
+    UC_REQUIRED="include/unicorn"
+    if [ "$GOOS_VALUE" != "windows" ]; then
+      UC_REQUIRED="include/unicorn:lib/libunicorn.a"
+    fi
+    TARGET="$UC_BUILD_TARGET" ENGINE=unicorn VENDOR_DIR="$UC_VENDOR" REQUIRED="$UC_REQUIRED" "$ROOT/third_party/ensure-engine-vendor.sh"
+  fi
   if [ ! -d "$UC_VENDOR/include/unicorn" ]; then
     echo "[error] $UC_VENDOR/include/unicorn not found; run TARGET=$TARGET ENGINE=unicorn ./third_party/build-engines.sh first"
     exit 1
@@ -159,6 +181,9 @@ fi
 
 if [ "$WITH_DYNARMIC" = "1" ]; then
   TAGS="${TAGS:+$TAGS }dynarmic"
+  if [ "$DYN_VENDOR_CUSTOM" != "1" ]; then
+    TARGET="$DYN_BUILD_TARGET" ENGINE=dynarmic VENDOR_DIR="$DYN_VENDOR" REQUIRED="lib/libdynarmic.a" "$ROOT/third_party/ensure-engine-vendor.sh"
+  fi
   if [ ! -f "$DYN_VENDOR/lib/libdynarmic.a" ]; then
     echo "[error] $DYN_VENDOR/lib/libdynarmic.a not found; run TARGET=$TARGET ENGINE=dynarmic ./third_party/build-engines.sh first"
     exit 1
@@ -177,7 +202,7 @@ if [ "$WITH_DYNARMIC" = "1" ]; then
     fi
     export CGO_LDFLAGS="-Wno-nullability-completeness -L$DYN_VENDOR/lib $DYN_LIBS $NDK_LIB_DIR/libc++_static.a $NDK_LIB_DIR/libc++abi.a ${CGO_LDFLAGS:-}"
   else
-    export CGO_LDFLAGS="-Wno-nullability-completeness -L$DYN_VENDOR/lib $DYN_LIBS -lc++ ${CGO_LDFLAGS:-}"
+    export CGO_LDFLAGS="-Wno-nullability-completeness -L$DYN_VENDOR/lib $DYN_LIBS -lc++ $DARWIN_SYSTEM_LDFLAGS ${CGO_LDFLAGS:-}"
   fi
   if [[ "$GO_LDFLAGS" != *"-Wno-nullability-completeness"* ]]; then
     GO_LDFLAGS="$GO_LDFLAGS -extldflags=-Wno-nullability-completeness"
@@ -191,10 +216,6 @@ fi
 
 echo "[build] qrapi-compat target=$GOOS/$GOARCH tags=\"$TAGS\""
 CGO_ENABLED=1 go build -ldflags "$GO_LDFLAGS" -tags "$TAGS" -o "$OUT/qrapi-compat$EXE" ./cmd/qrapi-compat
-if [ "$GOOS_VALUE" = "android" ] && [ -f "${ANDROID_LIBCXX_SHARED:-}" ]; then
-  cp "$ANDROID_LIBCXX_SHARED" "$OUT/"
-  echo "[copy] libc++_shared.so -> $OUT/"
-fi
 BUILD_TAGS="$(go version -m "$OUT/qrapi-compat$EXE" | sed -n 's/^[[:space:]]*build[[:space:]]*-tags=//p')"
 if [ "$WITH_UNICORN" = "1" ] && [[ ",$BUILD_TAGS," != *",unicorn,"* ]]; then
   echo "[error] built binary is missing unicorn tag: $BUILD_TAGS"

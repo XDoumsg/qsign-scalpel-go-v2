@@ -192,6 +192,7 @@ func New(opts Options) (*QSecRuntime, error) {
 		Emu:     emu,
 		VM:      emu.VM(),
 		Env:     opts.Env,
+		Config:  opts.Config,
 		Global:  global,
 		objects: map[string]dvm.Ref{},
 		verbose: opts.Verbose,
@@ -216,6 +217,7 @@ func New(opts Options) (*QSecRuntime, error) {
 	}
 	rt.Module = module
 	rt.emitModuleTrace()
+	rt.installMemcpyDetectionHook()
 	rt.installTrampolineTrace()
 	rt.installDetectionNativeTrace()
 	rt.installDetectionBufferTrace()

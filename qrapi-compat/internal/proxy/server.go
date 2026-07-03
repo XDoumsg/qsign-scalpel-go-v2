@@ -3,11 +3,13 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -54,16 +56,37 @@ type upstreamResponse struct {
 }
 
 type upstreamSignData struct {
-	Sign  string `json:"sign"`
-	Extra string `json:"extra"`
-	Token string `json:"token"`
-	Bit   string `json:"bit"`
+	Sign            string           `json:"sign"`
+	Extra           string           `json:"extra"`
+	Token           string           `json:"token"`
+	O3DID           string           `json:"o3did"`
+	Bit             string           `json:"bit"`
+	Version         string           `json:"version"`
+	RequestCallback []callbackPacket `json:"requestCallback"`
+	Timing          json.RawMessage  `json:"timing"`
 }
 
 type signData struct {
-	Extra string `json:"extra"`
-	Sign  string `json:"sign"`
-	Token string `json:"token"`
+	Extra           string           `json:"extra"`
+	Sign            string           `json:"sign"`
+	Token           string           `json:"token"`
+	O3DID           string           `json:"o3did,omitempty"`
+	RequestCallback []callbackPacket `json:"requestCallback,omitempty"`
+	Bit             string           `json:"bit,omitempty"`
+	Version         string           `json:"version,omitempty"`
+	Timing          json.RawMessage  `json:"timing,omitempty"`
+}
+
+type callbackPacket struct {
+	Cmd        string `json:"cmd"`
+	Body       string `json:"body"`
+	CallbackID int64  `json:"callback_id"`
+}
+
+type serverResponse struct {
+	Code int    `json:"code"`
+	Msg  string `json:"msg"`
+	Data any    `json:"data,omitempty"`
 }
 
 type apiVersion int
@@ -105,6 +128,12 @@ func NewServer(cfg Config) (*Server, error) {
 			portDefaultVersions[port] = version
 		}
 	}
+	statsRecorder := cfg.StatsRecorder
+	if cfg.UpstreamHandler != nil {
+		// Embedded qsign writes native request stats through the same collector.
+		// Keeping qrapi stats here would duplicate every qsign-backed request.
+		statsRecorder = nil
+	}
 	return &Server{
 		upstream:            upstream,
 		upstreamHandler:     cfg.UpstreamHandler,
@@ -113,7 +142,7 @@ func NewServer(cfg Config) (*Server, error) {
 		portDefaultVersions: portDefaultVersions,
 		client:              client,
 		codec:               codec,
-		statsRecorder:       cfg.StatsRecorder,
+		statsRecorder:       statsRecorder,
 	}, nil
 }
 
@@ -144,12 +173,25 @@ func (s *Server) registerVersionedRoutes(mux *http.ServeMux, prefix string, vers
 	mux.HandleFunc(prefix+"/energyx", s.handlePlainEnergy(version))
 	mux.HandleFunc(prefix+"/custom_energy", s.handleCustomEnergy(version))
 	mux.HandleFunc(prefix+"/health", func(w http.ResponseWriter, _ *http.Request) {
+		if version == apiV2 {
+			writeServerJSON(w, http.StatusOK, serverResponse{Code: 0, Msg: "ok"})
+			return
+		}
 		writeLegacyJSON(w, http.StatusOK, compat.Success(map[string]any{"status": "ok", "api_version": int(version)}))
 	})
+	if version == apiV2 {
+		mux.HandleFunc(prefix, s.v2ServerAPIHandler(prefix))
+		mux.HandleFunc(prefix+"/", s.v2ServerAPIHandler(prefix))
+	}
 }
 
 func (s *Server) qsignPrefixHandler(prefix string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var ok bool
+		r, ok = s.authorizeQSignPrefix(w, r)
+		if !ok {
+			return
+		}
 		r2 := new(http.Request)
 		*r2 = *r
 		r2.URL = copyRequestURL(r.URL)
@@ -163,6 +205,23 @@ func (s *Server) qsignPrefixHandler(prefix string) http.Handler {
 		}
 		s.proxyQSign(w, r2)
 	})
+}
+
+func (s *Server) authorizeQSignPrefix(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
+	expected := strings.TrimSpace(s.apiKey)
+	if expected == "" {
+		return r, true
+	}
+	values, r2 := requestValuesPreserveBody(r)
+	got := firstNonEmpty(values["key"], values["apiKey"], values["api_key"], r.Header.Get("X-API-Key"), r.Header.Get("X-QSign-Key"), r.Header.Get("Authorization"))
+	if strings.HasPrefix(strings.ToLower(got), "bearer ") {
+		got = strings.TrimSpace(got[7:])
+	}
+	if subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1 {
+		return r2, true
+	}
+	writeLegacyJSON(w, http.StatusForbidden, compat.Failure(compat.CodeForbidden, "Wrong API key."))
+	return r2, false
 }
 
 func stripQSignPrefix(path, prefix string) string {
@@ -182,6 +241,34 @@ func copyRequestURL(u *url.URL) *url.URL {
 	}
 	v := *u
 	return &v
+}
+
+func (s *Server) v2ServerAPIHandler(prefix string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var ok bool
+		r, ok = s.authorizeQSignPrefix(w, r)
+		if !ok {
+			return
+		}
+		r2 := new(http.Request)
+		*r2 = *r
+		r2.URL = copyRequestURL(r.URL)
+		r2.URL.Path = stripQSignPrefix(r.URL.Path, prefix)
+		if r2.URL.Path == "/signx" {
+			r2.URL.Path = "/sign"
+		}
+		if r2.URL.Path == "/energyx" {
+			r2.URL.Path = "/energy"
+		}
+		if r.URL.RawPath != "" {
+			r2.URL.RawPath = stripQSignPrefix(r.URL.RawPath, prefix)
+		}
+		if s.upstreamHandler != nil {
+			s.upstreamHandler.ServeHTTP(w, r2)
+			return
+		}
+		s.proxyQSign(w, r2)
+	}
 }
 
 func (s *Server) proxyQSign(w http.ResponseWriter, r *http.Request) {
@@ -229,7 +316,7 @@ func (s *Server) handleEncryptedSign(version apiVersion) http.HandlerFunc {
 		}
 		data, err := s.sign(r.Context(), r, values, version)
 		if err != nil {
-			s.writeEncrypted(w, envelope, failureFromError(err))
+			s.writeEncrypted(w, envelope, signFailureFromError(err))
 			return
 		}
 		s.writeEncrypted(w, envelope, compat.Success(data))
@@ -247,10 +334,10 @@ func (s *Server) handlePlainSign(version apiVersion) http.HandlerFunc {
 		defer func() { recordStatsValues(w, values) }()
 		data, err := s.sign(r.Context(), r, values, version)
 		if err != nil {
-			writeLegacyJSON(w, statusFromError(err), failureFromError(err))
+			s.writePlainError(w, version, err)
 			return
 		}
-		writeLegacyJSON(w, http.StatusOK, compat.Success(data))
+		s.writePlainSuccess(w, version, data)
 	}
 }
 
@@ -285,10 +372,10 @@ func (s *Server) handlePlainEnergy(version apiVersion) http.HandlerFunc {
 		defer func() { recordStatsValues(w, values) }()
 		data, err := s.energy(r.Context(), r, values, version)
 		if err != nil {
-			writeLegacyJSON(w, statusFromError(err), failureFromError(err))
+			s.writePlainError(w, version, err)
 			return
 		}
-		writeLegacyJSON(w, http.StatusOK, compat.Success(data))
+		s.writePlainSuccess(w, version, data)
 	}
 }
 
@@ -303,11 +390,28 @@ func (s *Server) handleCustomEnergy(version apiVersion) http.HandlerFunc {
 		defer func() { recordStatsValues(w, values) }()
 		data, err := s.customEnergy(r.Context(), r, values, version)
 		if err != nil {
-			writeLegacyJSON(w, statusFromError(err), failureFromError(err))
+			s.writePlainError(w, version, err)
 			return
 		}
-		writeLegacyJSON(w, http.StatusOK, compat.Success(data))
+		s.writePlainSuccess(w, version, data)
 	}
+}
+
+func (s *Server) writePlainSuccess(w http.ResponseWriter, version apiVersion, data any) {
+	if version == apiV2 {
+		writeServerJSON(w, http.StatusOK, serverResponse{Code: 0, Msg: "success", Data: data})
+		return
+	}
+	writeLegacyJSON(w, http.StatusOK, compat.Success(data))
+}
+
+func (s *Server) writePlainError(w http.ResponseWriter, version apiVersion, err error) {
+	status := statusFromError(err)
+	if version == apiV2 {
+		writeServerJSON(w, status, serverFailureFromError(err))
+		return
+	}
+	writeLegacyJSON(w, status, failureFromError(err))
 }
 
 func (s *Server) encryptedValues(w http.ResponseWriter, r *http.Request) (map[string]string, *qcrypto.EncryptedEnvelope, bool) {
@@ -372,7 +476,15 @@ func (s *Server) sign(ctx context.Context, r *http.Request, values map[string]st
 		}
 	}
 	logSignResult(values, data)
-	return signData{Extra: data.Extra, Sign: data.Sign, Token: data.Token}, nil
+	out := signData{Extra: data.Extra, Sign: data.Sign, Token: data.Token}
+	if version == apiV2 {
+		out.O3DID = data.O3DID
+		out.RequestCallback = data.RequestCallback
+		out.Bit = data.Bit
+		out.Version = data.Version
+		out.Timing = data.Timing
+	}
+	return out, nil
 }
 
 func (s *Server) energy(ctx context.Context, r *http.Request, values map[string]string, version apiVersion) (string, error) {
@@ -418,7 +530,7 @@ func (s *Server) customEnergy(ctx context.Context, r *http.Request, values map[s
 	}
 	params := url.Values{}
 	copyParams(params, values, "key", "uin", "androidId", "android_id", "guid", "data", "salt", "timeout")
-	params.Set("version", s.defaultedProtocolVersion(r, protocolVersionParam(values, version)))
+	params.Set("version", s.defaultedProtocolVersion(r, energyProtocolVersionParam(values, version)))
 	values["version"] = params.Get("version")
 	s.applyAPIKey(params)
 	resp, err := s.callUpstream(ctx, "/custom_energy", params)
@@ -441,8 +553,13 @@ func (s *Server) callUpstream(ctx context.Context, path string, params url.Value
 		return upstreamResponse{}, err
 	}
 	status, body, err := s.doUpstream(req)
+	if err != nil {
+		logCompatUpstreamError(path, params, 0, 0, err.Error())
+		return upstreamResponse{}, err
+	}
 	var decoded upstreamResponse
 	if err := json.Unmarshal(body, &decoded); err != nil {
+		logCompatUpstreamError(path, params, status, 0, "non-json: "+strings.TrimSpace(string(body)))
 		return upstreamResponse{}, fmt.Errorf("upstream returned non-json status=%d body=%s", status, strings.TrimSpace(string(body)))
 	}
 	if status >= 400 || decoded.Code != 0 {
@@ -450,9 +567,23 @@ func (s *Server) callUpstream(ctx context.Context, path string, params url.Value
 		if msg == "" {
 			msg = http.StatusText(status)
 		}
+		logCompatUpstreamError(path, params, status, decoded.Code, msg)
 		return upstreamResponse{}, upstreamError{status: status, code: decoded.Code, msg: msg}
 	}
 	return decoded, nil
+}
+
+func logCompatUpstreamError(path string, params url.Values, status int, code int, msg string) {
+	log.Printf("[qrapi-compat] upstream error path=%s status=%d code=%d uin=%s version=%s cmd=%s data=%s err=%s",
+		path,
+		status,
+		code,
+		params.Get("uin"),
+		params.Get("version"),
+		params.Get("cmd"),
+		params.Get("data"),
+		msg,
+	)
 }
 
 func (s *Server) doUpstream(req *http.Request) (int, []byte, error) {
@@ -558,6 +689,10 @@ func shouldSkipStats(r *http.Request) bool {
 }
 
 func valuesForStats(r *http.Request) (map[string]string, *http.Request) {
+	return requestValuesPreserveBody(r)
+}
+
+func requestValuesPreserveBody(r *http.Request) (map[string]string, *http.Request) {
 	if r == nil {
 		return map[string]string{}, r
 	}
@@ -583,6 +718,15 @@ func valuesForStats(r *http.Request) (map[string]string, *http.Request) {
 	}
 	r2.Body = io.NopCloser(bytes.NewReader(body))
 	return values, r2
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
 }
 
 func routeForStats(r *http.Request) string {
@@ -686,6 +830,26 @@ func failureFromError(err error) compat.LegacyResponse {
 	return compat.Failure(compat.CodeInvalidParams, err.Error())
 }
 
+func signFailureFromError(err error) compat.LegacyResponse {
+	resp := failureFromError(err)
+	return compat.FailureWithData(resp.Code, resp.Message, signData{})
+}
+
+func serverFailureFromError(err error) serverResponse {
+	var upstream upstreamError
+	if errors.As(err, &upstream) {
+		code := upstream.code
+		if code == 0 {
+			code = upstream.status
+		}
+		if code == 0 {
+			code = http.StatusInternalServerError
+		}
+		return serverResponse{Code: code, Msg: upstream.msg}
+	}
+	return serverResponse{Code: http.StatusBadRequest, Msg: err.Error()}
+}
+
 func statusFromError(err error) int {
 	var upstream upstreamError
 	if errors.As(err, &upstream) && upstream.status > 0 {
@@ -695,6 +859,13 @@ func statusFromError(err error) int {
 }
 
 func writeLegacyJSON(w http.ResponseWriter, status int, response compat.LegacyResponse) {
+	recordBusinessCode(w, response.Code)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(response)
+}
+
+func writeServerJSON(w http.ResponseWriter, status int, response serverResponse) {
 	recordBusinessCode(w, response.Code)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -718,13 +889,10 @@ func copyParams(out url.Values, values map[string]string, keys ...string) {
 }
 
 func sdkVersionParam(values map[string]string, version apiVersion) (string, error) {
-	keys := []string{"sdk_version", "sdkVersion"}
-	if version == apiV1 {
-		keys = append(keys, "version")
-	}
+	keys := []string{"sdk_version", "sdkVersion", "version"}
 	value := compat.FirstNonEmpty(values, keys...)
 	if value == "" {
-		return "", fmt.Errorf("Lack of param sdk_version")
+		return "", fmt.Errorf("Lack of param version")
 	}
 	return value, nil
 }
@@ -734,10 +902,7 @@ func protocolVersionParam(values map[string]string, version apiVersion) string {
 }
 
 func energyProtocolVersionParam(values map[string]string, version apiVersion) string {
-	if version == apiV1 {
-		return compat.FirstNonEmpty(values, "qsign_version", "protocol_version")
-	}
-	return protocolVersionParam(values, version)
+	return compat.FirstNonEmpty(values, "qsign_version", "protocol_version")
 }
 
 func (v apiVersion) String() string {

@@ -53,6 +53,105 @@ func TestPlainSignxConvertsUpstreamResponse(t *testing.T) {
 	}
 }
 
+func TestV2PlainSignxPreservesServerSignFields(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"msg":  "success",
+			"data": map[string]any{
+				"sign":  "01",
+				"extra": "02",
+				"token": "03",
+				"o3did": "token-text",
+				"requestCallback": []map[string]any{{
+					"cmd":         "trpc.o3.report.Report.SsoReport",
+					"body":        "aabb",
+					"callback_id": float64(1234),
+				}},
+				"bit":     "bit-value",
+				"version": "9.3.15",
+				"timing": map[string]any{
+					"callback_count": float64(1),
+				},
+			},
+		})
+	}))
+	defer upstream.Close()
+	server := newTestServer(t, upstream.URL)
+
+	req := httptest.NewRequest(http.MethodGet, "/v2/signx?uin=10086&version=9.3.15&cmd=wtlogin.login&seq=1&buffer=0a", nil)
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var decoded serverResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Code != 0 || decoded.Msg != "success" {
+		t.Fatalf("response = %+v", decoded)
+	}
+	data := decoded.Data.(map[string]any)
+	if data["sign"] != "01" || data["extra"] != "02" || data["token"] != "03" {
+		t.Fatalf("base data = %+v", data)
+	}
+	if data["o3did"] != "token-text" || data["bit"] != "bit-value" || data["version"] != "9.3.15" {
+		t.Fatalf("server fields = %+v", data)
+	}
+	callbacks, ok := data["requestCallback"].([]any)
+	if !ok || len(callbacks) != 1 {
+		t.Fatalf("requestCallback = %#v", data["requestCallback"])
+	}
+	callback := callbacks[0].(map[string]any)
+	if callback["cmd"] != "trpc.o3.report.Report.SsoReport" || callback["body"] != "aabb" || callback["callback_id"] != float64(1234) {
+		t.Fatalf("callback = %+v", callback)
+	}
+	timing := data["timing"].(map[string]any)
+	if timing["callback_count"] != float64(1) {
+		t.Fatalf("timing = %+v", timing)
+	}
+}
+
+func TestV1PlainSignxKeepsLegacySignFields(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"msg":  "success",
+			"data": map[string]any{
+				"sign":            "01",
+				"extra":           "02",
+				"token":           "03",
+				"requestCallback": []map[string]any{{"cmd": "cmd", "body": "aa", "callback_id": 7}},
+				"bit":             "bit-value",
+				"version":         "9.3.15",
+				"timing":          map[string]any{"callback_count": 1},
+			},
+		})
+	}))
+	defer upstream.Close()
+	server := newTestServer(t, upstream.URL)
+
+	req := httptest.NewRequest(http.MethodGet, "/signx?uin=10086&version=9.3.15&cmd=wtlogin.login&seq=1&buffer=0a", nil)
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var decoded compat.LegacyResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	data := decoded.Data.(map[string]any)
+	for _, key := range []string{"requestCallback", "bit", "version", "timing"} {
+		if _, ok := data[key]; ok {
+			t.Fatalf("legacy response should omit %s: %+v", key, data)
+		}
+	}
+}
+
 func TestEncryptedSignRoundTrip(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -126,6 +225,151 @@ func TestCustomEnergyConvertsHexData(t *testing.T) {
 	}
 }
 
+func TestCustomEnergyTreatsVersionAsSDKVersionCompatibilityAlias(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if got := query.Get("version"); got != "9.1.55" {
+			t.Fatalf("upstream qsign version = %q, want default qsign version", got)
+		}
+		if got := query.Get("salt"); got != "0a0b" {
+			t.Fatalf("salt = %s", got)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "success", "data": "cafe"})
+	}))
+	defer upstream.Close()
+	server := newTestServer(t, upstream.URL)
+
+	req := httptest.NewRequest(http.MethodGet, "/custom_energy?uin=10086&version=6.0.0.2498&data=810_9&salt=0a0b", nil)
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestCustomEnergySupportsExplicitQsignVersion(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("version"); got != "9.3.15" {
+			t.Fatalf("upstream qsign version = %q", got)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "success", "data": "cafe"})
+	}))
+	defer upstream.Close()
+	server := newTestServer(t, upstream.URL)
+
+	req := httptest.NewRequest(http.MethodGet, "/custom_energy?uin=10086&version=6.0.0.2498&qsign_version=9.3.15&data=810_9&salt=0a0b", nil)
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestV2CustomEnergyReturnsServerResponse(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("version"); got != "9.3.15" {
+			t.Fatalf("upstream qsign version = %q", got)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "success", "data": "cafe"})
+	}))
+	defer upstream.Close()
+	server := newTestServer(t, upstream.URL)
+
+	req := httptest.NewRequest(http.MethodGet, "/v2/custom_energy?uin=10086&version=6.0.0.2498&qsign_version=9.3.15&data=810_9&salt=0a0b", nil)
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var decoded serverResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Code != 0 || decoded.Msg != "success" || decoded.Data != "cafe" {
+		t.Fatalf("response = %+v", decoded)
+	}
+}
+
+func TestV2ServerAPICatchAllPassesThroughServerRoutes(t *testing.T) {
+	var gotPath, gotQuery string
+	upstreamHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "success", "data": "est"})
+	})
+	server, err := NewServer(Config{
+		Upstream:        "http://127.0.0.1:8088",
+		UpstreamHandler: upstreamHandler,
+		DefaultVersion:  "9.1.55",
+		Timeout:         time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/v2/est?uin=10086&version=9.3.15", nil)
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if gotPath != "/est" || gotQuery != "uin=10086&version=9.3.15" {
+		t.Fatalf("embedded handler got %s?%s", gotPath, gotQuery)
+	}
+	var decoded serverResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Code != 0 || decoded.Msg != "success" || decoded.Data != "est" {
+		t.Fatalf("response = %+v", decoded)
+	}
+}
+
+func TestV2ServerAPIRootPassesThroughIndex(t *testing.T) {
+	var gotPath string
+	upstreamHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "success", "data": map[string]any{"version": "qsign-server"}})
+	})
+	server, err := NewServer(Config{
+		Upstream:        "http://127.0.0.1:8088",
+		UpstreamHandler: upstreamHandler,
+		DefaultVersion:  "9.1.55",
+		Timeout:         time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/v2", nil)
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if gotPath != "/" {
+		t.Fatalf("embedded handler got %s", gotPath)
+	}
+}
+
+func TestV2HealthUsesServerResponseShape(t *testing.T) {
+	server := newTestServer(t, "http://127.0.0.1:8088")
+
+	req := httptest.NewRequest(http.MethodGet, "/v2/health", nil)
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var decoded serverResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Code != 0 || decoded.Msg != "ok" || decoded.Data != nil {
+		t.Fatalf("response = %+v", decoded)
+	}
+}
+
 func TestQSignPrefixPassesThroughEmbeddedHandler(t *testing.T) {
 	var gotPath, gotQuery string
 	upstreamHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +400,47 @@ func TestQSignPrefixPassesThroughEmbeddedHandler(t *testing.T) {
 	}
 	if resp.Header().Get("X-QSign-Web") != "embedded" {
 		t.Fatalf("missing passthrough header: %v", resp.Header())
+	}
+}
+
+func TestQSignPrefixRequiresAPIKeyWhenConfigured(t *testing.T) {
+	called := false
+	upstreamHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if r.URL.Path != "/" {
+			t.Fatalf("path = %q", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "secret"})
+	})
+	server, err := NewServer(Config{
+		Upstream:        "http://127.0.0.1:8088",
+		UpstreamHandler: upstreamHandler,
+		APIKey:          "secret",
+		DefaultVersion:  "9.1.55",
+		Timeout:         time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/qsign/", nil)
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("missing key status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if called {
+		t.Fatal("upstream handler was called without key")
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/qsign/?key=secret", nil)
+	resp = httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("with key status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if !called {
+		t.Fatal("upstream handler was not called with key")
 	}
 }
 
@@ -229,6 +514,37 @@ func TestCompatRoutesRecordStats(t *testing.T) {
 	server.Handler().ServeHTTP(resp, req)
 	if len(recorder.records) != 1 {
 		t.Fatalf("/qsign stats page should not be recorded by compat layer: %+v", recorder.records)
+	}
+}
+
+func TestEmbeddedQSignDisablesCompatStats(t *testing.T) {
+	recorder := &testStatsRecorder{}
+	upstreamHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"msg":  "success",
+			"data": map[string]string{"sign": "01", "extra": "02", "token": "03"},
+		})
+	})
+	server, err := NewServer(Config{
+		Upstream:        "http://127.0.0.1:8088",
+		UpstreamHandler: upstreamHandler,
+		DefaultVersion:  "9.1.55",
+		Timeout:         time.Second,
+		StatsRecorder:   recorder,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/signx?uin=10086&version=9.1.55&cmd=wtlogin.login&seq=1&buffer=0a", nil)
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if len(recorder.records) != 0 {
+		t.Fatalf("embedded qsign should own stats, compat records = %+v", recorder.records)
 	}
 }
 
@@ -364,10 +680,16 @@ func TestEnergySupportsExplicitSDKAndQsignVersions(t *testing.T) {
 	}
 }
 
-func TestV2EnergyDoesNotTreatVersionAsSDKVersion(t *testing.T) {
-	upstreamHit := false
+func TestV2EnergyTreatsVersionAsSDKVersionCompatibilityAlias(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamHit = true
+		query := r.URL.Query()
+		if got := query.Get("version"); got != "9.1.55" {
+			t.Fatalf("upstream qsign version = %q, want default qsign version", got)
+		}
+		if got := query.Get("salt"); !strings.Contains(got, "362e302e302e32343938") {
+			t.Fatalf("salt should contain QRAPI version/sdkVersion bytes, got %s", got)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "success", "data": "beef"})
 	}))
 	defer upstream.Close()
 	server := newTestServer(t, upstream.URL)
@@ -375,18 +697,12 @@ func TestV2EnergyDoesNotTreatVersionAsSDKVersion(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/v2/energyx?uin=10086&guid=00112233445566778899aabbccddeeff&version=6.0.0.2498&sub_cmd=9&mode=v2&data=810_9", nil)
 	resp := httptest.NewRecorder()
 	server.Handler().ServeHTTP(resp, req)
-	if resp.Code != http.StatusBadRequest {
+	if resp.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
-	}
-	if upstreamHit {
-		t.Fatal("upstream should not be called when v2 sdk_version is missing")
-	}
-	if !strings.Contains(resp.Body.String(), "sdk_version") {
-		t.Fatalf("body should mention sdk_version, got %s", resp.Body.String())
 	}
 }
 
-func TestV2EnergyUsesVersionForQsignVersion(t *testing.T) {
+func TestV2EnergyUsesQsignVersionForProtocolVersion(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.URL.Query().Get("version"); got != "8.9.68" {
 			t.Fatalf("upstream qsign version = %q", got)
@@ -396,7 +712,7 @@ func TestV2EnergyUsesVersionForQsignVersion(t *testing.T) {
 	defer upstream.Close()
 	server := newTestServer(t, upstream.URL)
 
-	req := httptest.NewRequest(http.MethodGet, "/v2/energyx?uin=10086&guid=00112233445566778899aabbccddeeff&version=8.9.68&sdk_version=6.0.0.2498&sub_cmd=9&mode=v2&data=810_9", nil)
+	req := httptest.NewRequest(http.MethodGet, "/v2/energyx?uin=10086&guid=00112233445566778899aabbccddeeff&version=6.0.0.2498&qsign_version=8.9.68&sub_cmd=9&mode=v2&data=810_9", nil)
 	resp := httptest.NewRecorder()
 	server.Handler().ServeHTTP(resp, req)
 	if resp.Code != http.StatusOK {
@@ -453,7 +769,7 @@ func TestV2ExplicitVersionOverridesPortDefaultVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/v2/energyx?uin=10086&guid=00112233445566778899aabbccddeeff&version=9.1.55&sdk_version=6.0.0.2498&sub_cmd=9&mode=v2&data=810_9", nil)
+	req := httptest.NewRequest(http.MethodGet, "/v2/energyx?uin=10086&guid=00112233445566778899aabbccddeeff&version=6.0.0.2498&qsign_version=9.1.55&sub_cmd=9&mode=v2&data=810_9", nil)
 	req.Host = "127.0.0.1:8091"
 	resp := httptest.NewRecorder()
 	server.Handler().ServeHTTP(resp, req)

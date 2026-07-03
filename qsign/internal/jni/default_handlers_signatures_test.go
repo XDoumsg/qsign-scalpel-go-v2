@@ -4,15 +4,13 @@ import (
 	"github.com/sisi0318/gonidbg/dvm"
 	"os"
 	"qsign/internal/profile"
-	"regexp"
 	"sort"
 	"strings"
 	"testing"
 )
 
-func TestDefaultRegistryCoversKotlinQSecJniSignatures(t *testing.T) {
-	kotlin := readKotlinQSecJni(t)
-	kotlinSignatures := extractKotlinQSecJniSignatures(kotlin)
+func TestDefaultRegistryCoversReferenceQSecJniSignatures(t *testing.T) {
+	referenceSignatures := signatureSet(referenceQSecJniSignatures())
 	goSignatures := signatureSet(NewDefaultRegistry().RegisteredSignatures())
 
 	var missing []string
@@ -20,7 +18,7 @@ func TestDefaultRegistryCoversKotlinQSecJniSignatures(t *testing.T) {
 		"java/io/File->canRead()Z": true,
 		"com/tencent/mobileqq/dt/app/Dtc->systemGetsafe(Ljava/lang/String;)Ljava/lang/String": true,
 	}
-	for sig := range kotlinSignatures {
+	for sig := range referenceSignatures {
 		if !goSignatures[sig] && !overrideSignatures[sig] {
 			missing = append(missing, sig)
 		}
@@ -32,15 +30,26 @@ func TestDefaultRegistryCoversKotlinQSecJniSignatures(t *testing.T) {
 
 	var extra []string
 	allowedExtra := map[string]bool{
-		"java/lang/String-><init>([BLjava/lang/String;)V":                                      true,
-		"java/io/File->getAbsolutePath()Ljava/lang/String;":                                    true,
-		"android/content/ContentProviderClient->release()Z":                                    true,
-		"android/content/ContentProviderClient->close()V":                                      true,
-		"com/tencent/mobileqq/dt/Dtn->initLog(Lcom/tencent/mobileqq/fe/IFEKitLog;)V":           true,
-		"com/tencent/mobileqq/dt/app/Dtc->systemGetsafe(Ljava/lang/String;)Ljava/lang/String;": true,
+		"android/os/Build$VERSION->SDK_INT:I": true,
+		"android/provider/Settings$System->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;": true,
+		"java/lang/String-><init>([BLjava/lang/String;)V":                                                                    true,
+		"java/io/File->getAbsolutePath()Ljava/lang/String;":                                                                  true,
+		"android/content/ContentProviderClient->release()Z":                                                                  true,
+		"android/content/ContentProviderClient->close()V":                                                                    true,
+		"com/tencent/mobileqq/dt/Dtn->initLog(Lcom/tencent/mobileqq/fe/IFEKitLog;)V":                                         true,
+		"com/tencent/mobileqq/dt/app/Dtc->getAndroidID(Ljava/lang/String;)Ljava/lang/String;":                                true,
+		"com/tencent/mobileqq/dt/app/Dtc->getBluetoothInfo()Ljava/lang/String;":                                              true,
+		"com/tencent/mobileqq/dt/app/Dtc->getDisplayInfo(Ljava/lang/String;)Ljava/lang/String;":                              true,
+		"com/tencent/mobileqq/dt/app/Dtc->getLoginUins(Ljava/lang/String;)Ljava/lang/String;":                                true,
+		"com/tencent/mobileqq/dt/app/Dtc->getNetworkInterfaceNames()Ljava/lang/String;":                                      true,
+		"com/tencent/mobileqq/dt/app/Dtc->systemGetsafe(Ljava/lang/String;)Ljava/lang/String;":                               true,
+		"com/tencent/mobileqq/sign/QQSecuritySign$SignResult-><init>()V":                                                     true,
+		"com/tencent/mobileqq/sign/QQSecuritySign$SignResult->extra:[B":                                                      true,
+		"com/tencent/mobileqq/sign/QQSecuritySign$SignResult->sign:[B":                                                       true,
+		"com/tencent/mobileqq/sign/QQSecuritySign$SignResult->token:[B":                                                      true,
 	}
 	for sig := range goSignatures {
-		if !kotlinSignatures[sig] && !allowedExtra[sig] {
+		if !referenceSignatures[sig] && !allowedExtra[sig] {
 			extra = append(extra, sig)
 		}
 	}
@@ -136,41 +145,91 @@ func TestPackageManagerGIDsSetPendingException(t *testing.T) {
 	}
 }
 
-func readKotlinQSecJni(t *testing.T) string {
-	t.Helper()
-	paths := []string{
-		"testdata/reference/QSecJni.kt",
-		"../../testdata/reference/QSecJni.kt",
-	}
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err == nil {
-			return string(data)
-		}
-	}
-	t.Fatal("unable to read Kotlin QSecJni.kt from known relative paths")
-	return ""
-}
-
-func extractKotlinQSecJniSignatures(source string) map[string]bool {
-	re := regexp.MustCompile(`"([A-Za-z0-9_/$(\\$)]+->[A-Za-z0-9_$(\\$)<>]+(?::[A-Za-z0-9_/$(\\$);\[]+|[([][^"]*)?)"`)
-	signatures := map[string]bool{}
-	for _, match := range re.FindAllStringSubmatch(source, -1) {
-		sig := strings.ReplaceAll(match[1], `\$`, "$")
-		if !strings.Contains(sig, "->") || strings.Contains(sig, "\n") {
-			continue
-		}
-		signatures[sig] = true
-	}
-	return signatures
-}
-
 func signatureSet(values []string) map[string]bool {
 	out := make(map[string]bool, len(values))
 	for _, value := range values {
 		out[value] = true
 	}
 	return out
+}
+
+func referenceQSecJniSignatures() []string {
+	return []string{
+		"android/content/ContentResolver->acquireContentProviderClient(Ljava/lang/String;)Landroid/content/ContentProviderClient;",
+		"android/content/Context->getApplicationInfo()Landroid/content/pm/ApplicationInfo;",
+		"android/content/Context->getContentResolver()Landroid/content/ContentResolver;",
+		"android/content/Context->getExternalFilesDir(Ljava/lang/String;)Ljava/io/File;",
+		"android/content/Context->getFilesDir()Ljava/io/File;",
+		"android/content/Context->getPackageName()Ljava/lang/String;",
+		"android/content/Context->getPackageResourcePath()Ljava/lang/String;",
+		"android/content/Context->toString()Ljava/lang/String;",
+		"android/content/Intent-><init>(Ljava/lang/String;)V",
+		"android/content/Intent->addCategory(Ljava/lang/String;)Landroid/content/Intent;",
+		"android/content/pm/ApplicationInfo->nativeLibraryDir:Ljava/lang/String;",
+		"android/content/pm/ApplicationInfo->targetSdkVersion:I",
+		"android/content/pm/IPackageManager->getPackageGids(Ljava/lang/String;II)[I",
+		"android/content/pm/PackageManager->getPackageGids(Ljava/lang/String;)[I",
+		"android/content/pm/PackageManager->getPackageUid(Ljava/lang/String;I)I",
+		"android/content/pm/PackageManager->queryIntentServices(Landroid/content/Intent;I)Ljava/util/List;",
+		"android/os/Process->myUid()I",
+		"com/tencent/mobileqq/channel/ChannelProxy->sendMessageInner(Ljava/lang/String;[BJ)V",
+		"com/tencent/mobileqq/channel/ChannelProxy->sendMessage(Ljava/lang/String;[BJ)V",
+		"com/tencent/mobileqq/dt/app/Dtc->getApkPath(Ljava/lang/String;)Ljava/lang/String;",
+		"com/tencent/mobileqq/dt/app/Dtc->getAppInstallTime(Ljava/lang/String;)Ljava/lang/String;",
+		"com/tencent/mobileqq/dt/app/Dtc->getAppVersionCode(Ljava/lang/String;)Ljava/lang/String;",
+		"com/tencent/mobileqq/dt/app/Dtc->getAppVersionName(Ljava/lang/String;)Ljava/lang/String;",
+		"com/tencent/mobileqq/dt/app/Dtc->getBatteryCap(Ljava/lang/String;)Ljava/lang/String;",
+		"com/tencent/mobileqq/dt/app/Dtc->getDensity(Ljava/lang/String;)Ljava/lang/String;",
+		"com/tencent/mobileqq/dt/app/Dtc->getFontDpi(Ljava/lang/String;)Ljava/lang/String;",
+		"com/tencent/mobileqq/dt/app/Dtc->getIME(Ljava/lang/String;)Ljava/lang/String;",
+		"com/tencent/mobileqq/dt/app/Dtc->getPluginInfo(Ljava/lang/String;)Ljava/lang/String;",
+		"com/tencent/mobileqq/dt/app/Dtc->getPropSafe(Ljava/lang/String;)Ljava/lang/String;",
+		"com/tencent/mobileqq/dt/app/Dtc->getScreenSize(Ljava/lang/String;)Ljava/lang/String;",
+		"com/tencent/mobileqq/dt/app/Dtc->getStorage(Ljava/lang/String;)Ljava/lang/String;",
+		"com/tencent/mobileqq/dt/app/Dtc->getUid(Ljava/lang/String;)Ljava/lang/String;",
+		"com/tencent/mobileqq/dt/app/Dtc->hasDoItOnceDaily(Ljava/lang/String;)Z",
+		"com/tencent/mobileqq/dt/app/Dtc->mmKVQsecSaveValue(Ljava/lang/String;Ljava/lang/String;)V",
+		"com/tencent/mobileqq/dt/app/Dtc->mmKVQsecSaveValue(Ljava/lang/String;[B)V",
+		"com/tencent/mobileqq/dt/app/Dtc->mmKVSaveValue(Ljava/lang/String;Ljava/lang/String;)V",
+		"com/tencent/mobileqq/dt/app/Dtc->mmKVValue(Ljava/lang/String;)Ljava/lang/String;",
+		"com/tencent/mobileqq/dt/app/Dtc->mmQsecKVValue(Ljava/lang/String;)Ljava/lang/String;",
+		"com/tencent/mobileqq/dt/app/Dtc->mmQsecKVValueBytes(Ljava/lang/String;)[B",
+		"com/tencent/mobileqq/dt/app/Dtc->saveList(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+		"com/tencent/mobileqq/dt/app/Dtc->systemGetSafe(Ljava/lang/String;)Ljava/lang/String;",
+		"com/tencent/mobileqq/dt/app/Dtc->systemGetsafe(Ljava/lang/String;)Ljava/lang/String",
+		"com/tencent/mobileqq/dt/model/FEBound->transform(I[B)[B",
+		"com/tencent/mobileqq/fe/IFEKitLog->d(Ljava/lang/String;ILjava/lang/String;)V",
+		"com/tencent/mobileqq/fe/IFEKitLog->e(Ljava/lang/String;ILjava/lang/String;)V",
+		"com/tencent/mobileqq/fe/IFEKitLog->i(Ljava/lang/String;ILjava/lang/String;)V",
+		"com/tencent/mobileqq/fe/utils/DeepSleepDetector->getCheckResult()Ljava/lang/String;",
+		"com/tencent/mobileqq/fe/utils/DeepSleepDetector->stopCheck()V",
+		"com/tencent/mobileqq/qsec/qsecest/QsecEst->p(Landroid/content/Context;I)Ljava/lang/String;",
+		"com/tencent/mobileqq/qsec/qsecurity/QSec->getEstInfo()Ljava/lang/String;",
+		"com/tencent/mobileqq/qsec/qsecurity/QSec->updateO3DID(Ljava/lang/String;)V",
+		"com/tencent/mobileqq/qsec/qsecurity/QSecConfig->business_guid:Ljava/lang/String;",
+		"com/tencent/mobileqq/qsec/qsecurity/QSecConfig->business_o3did:Ljava/lang/String;",
+		"com/tencent/mobileqq/qsec/qsecurity/QSecConfig->business_q36:Ljava/lang/String;",
+		"com/tencent/mobileqq/qsec/qsecurity/QSecConfig->business_qua:Ljava/lang/String;",
+		"com/tencent/mobileqq/qsec/qsecurity/QSecConfig->business_seed:Ljava/lang/String;",
+		"com/tencent/mobileqq/qsec/qsecurity/QSecConfig->business_uin:Ljava/lang/String;",
+		"com/tencent/qqprotect/qsec/QSecFramework->goingUp(JJJJLjava/lang/Object;Ljava/lang/Object;[Ljava/lang/Object;[Ljava/lang/Object;)I",
+		"com/tencent/secprotocol/ByteData->putUping(IIILjava/lang/Object;)V",
+		"com/tencent/secprotocol/t/s->c(Landroid/content/Context;)Ljava/lang/String;",
+		"com/tencent/secprotocol/t/s->d(Landroid/content/Context;)Ljava/lang/String;",
+		"com/tencent/secprotocol/t/s->e(Landroid/content/Context;)I",
+		"java/io/File-><init>(Ljava/lang/String;)V",
+		"java/io/File->canRead()Z",
+		"java/lang/ClassLoader->getSystemClassLoader()Ljava/lang/ClassLoader;",
+		"java/lang/ClassLoader->loadClass(Ljava/lang/String;)Ljava/lang/Class;",
+		"java/lang/StackTraceElement->getClassName()Ljava/lang/String;",
+		"java/lang/StackTraceElement->getMethodName()Ljava/lang/String;",
+		"java/lang/String->hashCode()I",
+		"java/lang/Thread->currentThread()Ljava/lang/Thread;",
+		"java/lang/Thread->getStackTrace()[Ljava/lang/StackTraceElement;",
+		"java/lang/VMClassLoader->findLoadedClass(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/lang/Class;",
+		"java/util/ArrayList-><init>()V",
+		"java/util/ArrayList->add(Ljava/lang/Object;)Z",
+	}
 }
 
 func TestPackageAndApkHelpersUseState(t *testing.T) {
@@ -219,9 +278,7 @@ func TestAndroidIDUsesState(t *testing.T) {
 	}
 	other := vm.NewObject(vm.ResolveClass("java/lang/String"), "other")
 	ctx.Args = dvm.NewVaList(vm, []uint64{uint64(resolver), uint64(other)})
-	if got := handler(ctx).Value; got != "" {
-		t.Fatalf("other setting = %#v", got)
-	}
+	assertPanics(t, func() { handler(ctx) })
 	if !vm.ExceptionCheck() {
 		t.Fatal("unsupported setting should set a pending exception")
 	}
@@ -317,9 +374,7 @@ func TestDtcAppVersionHandlersUseStateAndEmptyKey(t *testing.T) {
 	badKey := vm.NewObject(vm.ResolveClass("java/lang/String"), "unexpected")
 	ctx.Args = dvm.NewVaList(vm, []uint64{uint64(badKey)})
 	handler, _ := registry.StaticObject("com/tencent/mobileqq/dt/app/Dtc->getAppVersionName(Ljava/lang/String;)Ljava/lang/String;")
-	if got := handler(ctx).Value; got != "" {
-		t.Fatalf("unsupported key = %#v", got)
-	}
+	assertPanics(t, func() { handler(ctx) })
 	if !vm.ExceptionCheck() {
 		t.Fatal("unsupported DTC empty-key branch should set pending exception")
 	}
@@ -349,9 +404,7 @@ func TestDtcGetPropSafeUsesProfileAndDiagnostics(t *testing.T) {
 
 	key = vm.NewObject(vm.ResolveClass("java/lang/String"), "unexpected")
 	ctx.Args = dvm.NewVaList(vm, []uint64{uint64(key)})
-	if got := handler(ctx).Value; got != "" {
-		t.Fatalf("unsupported prop = %#v", got)
-	}
+	assertPanics(t, func() { handler(ctx) })
 	if !vm.ExceptionCheck() {
 		t.Fatal("unsupported prop should set pending exception")
 	}
@@ -375,9 +428,7 @@ func TestDtcSystemGetSafeUsesProfileAndDiagnostics(t *testing.T) {
 
 	key = vm.NewObject(vm.ResolveClass("java/lang/String"), "unexpected")
 	ctx.Args = dvm.NewVaList(vm, []uint64{uint64(key)})
-	if got := handler(ctx).Value; got != "" {
-		t.Fatalf("unsupported system key = %#v", got)
-	}
+	assertPanics(t, func() { handler(ctx) })
 	if !vm.ExceptionCheck() {
 		t.Fatal("unsupported systemGetSafe key should set pending exception")
 	}

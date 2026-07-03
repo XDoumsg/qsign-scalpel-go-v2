@@ -323,6 +323,17 @@ func TestFileResolverDataUserPathsFailBeforeEmptyReadableFallback(t *testing.T) 
 	}
 }
 
+func TestFileResolverTreatsShamrockMMKVConfigAsMissingFile(t *testing.T) {
+	resolver := FileResolver(FileResolverOptions{Env: envDataForTest()}, nil)
+	data, ok, err := resolver("/data/data/com.tencent.mobileqq/files/mmkv/shamrock_config")
+	if !ok || err == nil || len(data) != 0 {
+		t.Fatalf("shamrock_config len=%d ok=%v err=%v", len(data), ok, err)
+	}
+	if !strings.Contains(err.Error(), "errno 2") {
+		t.Fatalf("shamrock_config err=%v, want ENOENT", err)
+	}
+}
+
 func TestFileResolverKeepsUrandomReadableForGoStartup(t *testing.T) {
 	resolver := FileResolver(FileResolverOptions{Env: envDataForTest()}, nil)
 	data, ok, err := resolver("/dev/urandom")

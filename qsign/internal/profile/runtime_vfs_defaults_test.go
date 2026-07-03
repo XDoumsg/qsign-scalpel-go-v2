@@ -116,14 +116,18 @@ func TestRuntimeVFSDefaults(t *testing.T) {
 
 func TestMMKVAndSystemValues(t *testing.T) {
 	mmkvCases := map[string]string{
-		"o3_switch_Xwid":            "1",
-		"DeviceToken-APN-V001":      "-1",
-		"USB-ST-20231221":           "mtp,adb",
-		"SIM-ST-20231221":           "0",
-		"SensorList-20231221":       DefaultTimeMD5Hex,
-		"FONT-LIST-20231221":        DefaultTimeMD5Hex,
-		"ASSIST-LIST-20231221":      "[]",
-		"SYSTEM_STARTTIME-20240104": "1673390376000",
+		"o3_switch_Xwid":                                   "1",
+		"DeviceToken-APN-V001":                             "-1",
+		"USB-ST-20231221":                                  "mtp,adb",
+		"SIM-ST-20231221":                                  "0",
+		"SensorList-20231221":                              DefaultTimeMD5Hex,
+		"FONT-LIST-20231221":                               DefaultTimeMD5Hex,
+		"ASSIST-LIST-20231221":                             "[]",
+		"SYSTEM_STARTTIME-20240104":                        "1673390376000",
+		"o3_sign_duration_20251016":                        "100",
+		"o3_sign_enable_20251016":                          "1",
+		"o3_sign_sample_20251016":                          "9000",
+		"v_c_d_t_t_202521291719":                           "3",
 		"MQQ_SP_DEVICETOKEN_DID_DEVICEIDUUID_202207072241": DefaultDeviceUUID,
 		"write1-wvuuid-V001":                               DefaultWVUUID,
 	}
@@ -150,6 +154,7 @@ func TestMMKVAndSystemValues(t *testing.T) {
 		"bootrecord@202407251547":       "",
 		"HighReliabilityReporterCache":  "",
 		"QSEC.P.CONFIG.module.20240618": "0",
+		"yyb_token_202507301625_1":      "",
 	}
 	for key, want := range qsecMMKVCases {
 		if got := QSecMMKVValue(key); got != want {

@@ -84,7 +84,7 @@ func registerQSecHandlers(r *Registry) {
 		if ctx.VM != nil {
 			ctx.VM.ThrowException(&dvm.Object{Class: ctx.VM.ResolveClass("java/lang/IllegalStateException"), Value: "unsupported secprotocol TIM version: " + version(ctx)})
 		}
-		return 0
+		panic("unsupported JNI environment for " + ctx.Signature + ": unsupported secprotocol TIM version: " + version(ctx))
 	})
 }
 

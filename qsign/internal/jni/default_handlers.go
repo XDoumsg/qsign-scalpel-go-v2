@@ -1,6 +1,8 @@
 package jni
 
 import (
+	"fmt"
+
 	"github.com/sisi0318/gonidbg/dvm"
 
 	"qsign/internal/profile"
@@ -81,4 +83,8 @@ func throwUnsupported(ctx *CallContext, message string) {
 	if ctx != nil && ctx.VM != nil {
 		ctx.VM.ThrowException(&dvm.Object{Class: ctx.VM.ResolveClass("java/lang/UnsupportedOperationException"), Value: message})
 	}
+	if ctx != nil && ctx.Signature != "" {
+		panic(fmt.Sprintf("unsupported JNI environment for %s: %s", ctx.Signature, message))
+	}
+	panic("unsupported JNI environment: " + message)
 }

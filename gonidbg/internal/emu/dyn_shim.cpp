@@ -397,6 +397,13 @@ int dyn_mem_read(dyn_engine *h, uint64_t addr, void *p, uint64_t n) {
 	reinterpret_cast<Engine *>(h)->mem.read(addr, p, n);
 	return DYN_OK;
 }
+int dyn_mem_copy(dyn_engine *h, uint64_t dst, uint64_t src, uint64_t n) {
+	Engine *e = reinterpret_cast<Engine *>(h);
+	std::vector<std::uint8_t> tmp(static_cast<size_t>(n));
+	e->mem.read(src, tmp.data(), n);
+	e->mem.write(dst, tmp.data(), n);
+	return DYN_OK;
+}
 
 int dyn_emu_start(dyn_engine *h, uint64_t begin, uint64_t until) {
 	Engine *e = reinterpret_cast<Engine *>(h);

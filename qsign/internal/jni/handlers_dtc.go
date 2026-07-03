@@ -55,6 +55,21 @@ func registerDtcHandlers(r *Registry) {
 	r.RegisterStaticObject("com/tencent/mobileqq/dt/app/Dtc->getStorage(Ljava/lang/String;)Ljava/lang/String;", func(ctx *CallContext) *dvm.Object {
 		return &dvm.Object{Class: ctx.VM.ResolveClass("java/lang/String"), Value: dtc.Storage}
 	})
+	r.RegisterStaticObject("com/tencent/mobileqq/dt/app/Dtc->getNetworkInterfaceNames()Ljava/lang/String;", func(ctx *CallContext) *dvm.Object {
+		return &dvm.Object{Class: ctx.VM.ResolveClass("java/lang/String"), Value: "rmnet_data0,dummy0,wlan0,lo"}
+	})
+	r.RegisterStaticObject("com/tencent/mobileqq/dt/app/Dtc->getBluetoothInfo()Ljava/lang/String;", func(ctx *CallContext) *dvm.Object {
+		return &dvm.Object{Class: ctx.VM.ResolveClass("java/lang/String"), Value: ""}
+	})
+	r.RegisterStaticObject("com/tencent/mobileqq/dt/app/Dtc->getLoginUins(Ljava/lang/String;)Ljava/lang/String;", func(ctx *CallContext) *dvm.Object {
+		return &dvm.Object{Class: ctx.VM.ResolveClass("java/lang/String"), Value: qsecConfigValue(ctx, "uin")}
+	})
+	r.RegisterStaticObject("com/tencent/mobileqq/dt/app/Dtc->getDisplayInfo(Ljava/lang/String;)Ljava/lang/String;", func(ctx *CallContext) *dvm.Object {
+		return &dvm.Object{Class: ctx.VM.ResolveClass("java/lang/String"), Value: ""}
+	})
+	r.RegisterStaticObject("com/tencent/mobileqq/dt/app/Dtc->getAndroidID(Ljava/lang/String;)Ljava/lang/String;", func(ctx *CallContext) *dvm.Object {
+		return &dvm.Object{Class: ctx.VM.ResolveClass("java/lang/String"), Value: androidIDRaw(ctx)}
+	})
 	r.RegisterStaticObject("com/tencent/mobileqq/dt/app/Dtc->systemGetSafe(Ljava/lang/String;)Ljava/lang/String;", func(ctx *CallContext) *dvm.Object {
 		return &dvm.Object{Class: ctx.VM.ResolveClass("java/lang/String"), Value: systemValue(ctx, ctx.Args.GetStringArg(0))}
 	})

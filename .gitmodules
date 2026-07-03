@@ -1,6 +1,6 @@
 [submodule "third_party/src/dynarmic"]
 	path = third_party/src/dynarmic
-	url = https://github.com/lioncash/dynarmic.git
+	url = https://github.com/zhkl0228/yuzu-dynarmic.git
 [submodule "third_party/src/unicorn"]
 	path = third_party/src/unicorn
 	url = https://github.com/unicorn-engine/unicorn.git

@@ -44,6 +44,24 @@ func (e *Emulator) WriteBytes(addr uint64, data []byte) error { return e.be.MemW
 // ReadBytes reads n bytes from guest memory at addr.
 func (e *Emulator) ReadBytes(addr, n uint64) ([]byte, error) { return e.be.MemRead(addr, n) }
 
+// CopyBytes copies guest memory without forcing callers to materialize the whole
+// buffer in Go when a backend provides a native copy primitive.
+func (e *Emulator) CopyBytes(dst, src, n uint64) error {
+	if n == 0 || dst == src {
+		return nil
+	}
+	if copier, ok := e.be.(interface {
+		MemCopy(dst, src, n uint64) error
+	}); ok {
+		return copier.MemCopy(dst, src, n)
+	}
+	data, err := e.be.MemRead(src, n)
+	if err != nil {
+		return err
+	}
+	return e.be.MemWrite(dst, data)
+}
+
 // FlushCache drops translated/JIT'd code while keeping guest memory and state.
 func (e *Emulator) FlushCache() error { return e.be.FlushCache() }
 

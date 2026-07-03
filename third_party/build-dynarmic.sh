@@ -29,7 +29,7 @@ fi
 BOOST_VER="${BOOST_VER:-1.84.0}"
 BOOST_US="${BOOST_VER//./_}"           # 1.84.0 -> 1_84_0
 JOBS="${JOBS:-4}"                      # keep modest: parallel `zig cc` can race on Windows
-DYN_REPO="${DYN_REPO:-https://github.com/lioncash/dynarmic.git}"
+DYN_REPO="${DYN_REPO:-https://github.com/zhkl0228/yuzu-dynarmic.git}"
 
 # Cross-compile knobs (all unset => native host build, byte-for-byte as before).
 # Set ZIG_TARGET to a zig triple (e.g. x86_64-linux-gnu) to build the static libs

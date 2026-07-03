@@ -166,6 +166,13 @@ func (b *dynarmicBackend) MemRead(addr uint64, size uint64) ([]byte, error) {
 	return buf, nil
 }
 
+func (b *dynarmicBackend) MemCopy(dst, src, size uint64) error {
+	if size == 0 || dst == src {
+		return nil
+	}
+	return dynErr("mem_copy", C.dyn_mem_copy(b.e, C.uint64_t(dst), C.uint64_t(src), C.uint64_t(size)))
+}
+
 // HookCode: dynarmic has no generic per-instruction hook (it's a block JIT).
 // The call path doesn't use code hooks (only the optional crypto register dump
 // does), so this returns a no-op handle rather than failing.

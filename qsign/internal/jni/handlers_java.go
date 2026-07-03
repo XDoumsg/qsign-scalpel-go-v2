@@ -158,7 +158,10 @@ func stackTraceRefs(ctx *CallContext) []dvm.Ref {
 		if ctx != nil && ctx.VM != nil {
 			ctx.VM.ThrowException(&dvm.Object{Class: ctx.VM.ResolveClass("java/lang/UnsupportedOperationException"), Value: "unsupported stack trace call"})
 		}
-		return nil
+		if ctx != nil && ctx.Signature != "" {
+			panic("unsupported JNI environment for " + ctx.Signature + ": unsupported stack trace call")
+		}
+		panic("unsupported JNI environment: unsupported stack trace call")
 	}
 	refs := make([]dvm.Ref, len(elements))
 	cls := ctx.VM.ResolveClass("java/lang/StackTraceElement")

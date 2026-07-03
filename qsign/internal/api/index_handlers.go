@@ -8,7 +8,14 @@ import (
 	"qsign/internal/env"
 )
 
-func (s *Server) handleIndex(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	values, ok := s.valuesOrError(w, r)
+	if !ok {
+		return
+	}
+	if !s.authorize(w, r, values) {
+		return
+	}
 	if s.Config == nil {
 		writeJSON(w, http.StatusInternalServerError, response{Code: 500, Msg: "config is not configured"})
 		return

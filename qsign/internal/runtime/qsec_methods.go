@@ -3,6 +3,7 @@ package runtime
 import (
 	cryptoRand "crypto/rand"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"fmt"
 	"github.com/sisi0318/gonidbg/dvm"
@@ -16,6 +17,25 @@ import (
 	"qsign/internal/qq"
 	"strings"
 )
+
+//go:embed testdata/maps.txt
+var embeddedMapsFixture string
+
+type MissingFilesystemEnvironmentError struct {
+	Path   string
+	Reason string
+}
+
+func (e MissingFilesystemEnvironmentError) Error() string {
+	if e.Reason == "" {
+		return fmt.Sprintf("missing filesystem environment for %s", e.Path)
+	}
+	return fmt.Sprintf("missing filesystem environment for %s: %s", e.Path, e.Reason)
+}
+
+func throwMissingFilesystemEnvironment(path string, reason string) {
+	panic(MissingFilesystemEnvironmentError{Path: path, Reason: reason})
+}
 
 func (r *QSecRuntime) GetXwDebugID(uin string) ([]byte, error) {
 	ref := r.NewObjectRef("com/tencent/mobileqq/qsec/qsecurity/QSec", nil, true)
@@ -195,10 +215,10 @@ func FileResolver(opts FileResolverOptions, randomTracker func(RandomRead)) func
 		case "/proc/self/status":
 			return resolve(profile.RuntimeProcStatus(0), true, nil)
 		case "/proc/self/maps":
-			if data, ok := kotlinMapsFixture(opts); ok {
+			if data, ok := mapsFixture(opts); ok {
 				return resolve(data, true, nil)
 			}
-			return resolve(nil, false, nil)
+			throwMissingFilesystemEnvironment(path, "qsign/internal/runtime/testdata/maps.txt is required")
 		case "/proc/stat":
 			return resolve(profile.RuntimeProcStat(), true, nil)
 		case "/proc/mounts":
@@ -233,14 +253,35 @@ func FileResolver(opts FileResolverOptions, randomTracker func(RandomRead)) func
 		if errno, ok := profile.RuntimeDataUserErrno(path); ok {
 			return resolve(nil, true, emulator.FileError(errno, path))
 		}
+		if errno, ok := profile.RuntimeDataDataErrno(opts.Env.PackageName(), path); ok {
+			return resolve(nil, true, emulator.FileError(errno, path))
+		}
 		if strings.Contains(path, "system_android_l2") || strings.Contains(path, "android_lq") {
 			return resolve(profile.RuntimeQSecDataFile(), true, nil)
 		}
 		if profile.RuntimeEmptyReadablePath(opts.Env.PackageName(), path) {
 			return resolve([]byte{}, true, nil)
 		}
+		if shouldFailFastUnresolvedPath(opts.Env.PackageName(), path) {
+			throwMissingFilesystemEnvironment(path, "path is in a modeled Android namespace but no resolver supplied it")
+		}
 		return resolve(nil, false, nil)
 	}
+}
+
+func shouldFailFastUnresolvedPath(packageName string, path string) bool {
+	if packageName == "" {
+		packageName = profile.DefaultPackageName
+	}
+	return isPackageInstallPath(packageName, path) ||
+		strings.HasPrefix(path, "/data/data/"+packageName+"/")
+}
+
+func isPackageInstallPath(packageName string, guest string) bool {
+	if !strings.HasPrefix(guest, "/data/app/") {
+		return false
+	}
+	return strings.Contains(guest, "/"+packageName+"-")
 }
 
 func isProcPIDCmdline(path string) bool {
@@ -313,42 +354,34 @@ func coreLibraryFilePath(opts FileResolverOptions, kRoot string, name string) st
 }
 
 func readRequiredGuestFile(dir string, name string, guest string) ([]byte, bool, error) {
-	data, err := os.ReadFile(filepath.Join(dir, name))
+	host := filepath.Join(dir, name)
+	data, err := os.ReadFile(host)
 	if err == nil {
 		return data, true, nil
 	}
+	throwMissingFilesystemEnvironment(guest, fmt.Sprintf("required host file %s: %v", host, err))
 	return nil, true, emulator.FileError(profile.ErrnoENOENT, guest)
 }
 
 func readGuestFile(dir string, name string, guest string) ([]byte, bool, error) {
-	data, err := os.ReadFile(filepath.Join(dir, name))
+	host := filepath.Join(dir, name)
+	data, err := os.ReadFile(host)
 	if err == nil {
 		return data, true, nil
 	}
-	return profile.RuntimeELFStub(), true, nil
+	throwMissingFilesystemEnvironment(guest, fmt.Sprintf("required host file %s: %v", host, err))
+	return nil, true, emulator.FileError(profile.ErrnoENOENT, guest)
 }
 
-func kotlinMapsFixture(opts FileResolverOptions) ([]byte, bool) {
-	repoRoot := opts.RepoRoot
-	if repoRoot == "" {
-		repoRoot = ".."
+func mapsFixture(opts FileResolverOptions) ([]byte, bool) {
+	return parseMapsFixture(embeddedMapsFixture, "embedded qsign/internal/runtime/testdata/maps.txt")
+}
+
+func parseMapsFixture(text string, source string) ([]byte, bool) {
+	body := strings.TrimSpace(text)
+	if body == "" {
+		throwMissingFilesystemEnvironment("/proc/self/maps", fmt.Sprintf("invalid maps fixture %s: empty", source))
 	}
-	path := filepath.Join(repoRoot, "qsign", "internal", "runtime", "testdata", "maps.kt")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, false
-	}
-	text := string(data)
-	start := strings.Index(text, `"""`)
-	if start < 0 {
-		return nil, false
-	}
-	text = text[start+3:]
-	end := strings.LastIndex(text, `"""`)
-	if end < 0 {
-		return nil, false
-	}
-	body := strings.TrimSpace(text[:end])
 	lines := strings.Split(body, "\n")
 	for i, line := range lines {
 		lines[i] = strings.TrimLeft(line, " \t")

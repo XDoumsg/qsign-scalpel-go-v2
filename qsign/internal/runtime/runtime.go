@@ -19,6 +19,7 @@ type QSecRuntime struct {
 	Emu     *emulator.Emulator
 	VM      *dvm.VM
 	Env     env.Data
+	Config  *config.Config
 	Global  *GlobalStore
 	Module  *emulator.Module
 	objects map[string]dvm.Ref

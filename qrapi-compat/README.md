@@ -35,7 +35,7 @@ Options can also be set with environment variables:
 - `QRAPI_COMPAT_QSIGN_CONFIG`, embedded qsign config path
 - `QRAPI_COMPAT_QSIGN_REPO_ROOT`, embedded qsign repo root
 - `QRAPI_COMPAT_QSIGN_ENGINE`, default `unicorn`; overrides `qrapi_compat.engine` in config
-- `QRAPI_COMPAT_DEFAULT_VERSION`, optional fallback version for requests that omit `version`; embedded mode defaults to qsign `init_version`
+- `QRAPI_COMPAT_DEFAULT_VERSION`, optional fallback qsign protocol/library version; embedded mode defaults to qsign `init_version`
 - `QRAPI_COMPAT_PORT_DEFAULT_VERSIONS`, optional per-port fallback versions, for example `8090=9.1.55,8091=8.9.68`
 
 The same per-port fallback can be set with `--port-default-versions`.
@@ -75,11 +75,9 @@ Supported endpoints:
 
 Parameter naming:
 
-- `version`: qsign protocol/library version used by the embedded qsign engine.
-- `qsign_version` or `protocol_version`: aliases for the same qsign protocol/library version.
-- `sdk_version` or `sdkVersion`: SDK version used by QRAPI energy salt generation.
-- In `/v1` and unprefixed `/energy` endpoints only, legacy `version` is still treated as `sdk_version` when `sdk_version` is absent. This keeps old QRAPI clients working.
-- In `/v2`, energy requires `sdk_version` for the salt. `version` always selects the qsign engine version.
+- For `/energy` and `/energyx`, `version` follows QRAPI semantics: it is the SDK version written into the energy salt.
+- `sdk_version` or `sdkVersion`: aliases for the same QRAPI SDK version.
+- `qsign_version` or `protocol_version`: qsign protocol/library version used by the embedded qsign engine; when omitted, the listener's port default or `QRAPI_COMPAT_DEFAULT_VERSION` is used.
 - `qsign/config.json` can restrict bootable qsign versions with `allowed_versions`.
 - `android_id` and `androidId` are both accepted.
 - `sub_cmd` and legacy `subCmd` are both accepted.

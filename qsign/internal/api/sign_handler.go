@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"qsign/internal/channel"
@@ -70,8 +71,9 @@ func (s *Server) handleSign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fetchMS := elapsedMS(fetchStarted)
-	version, ok := requiredString(w, values, "version")
-	if !ok {
+	version := s.effectiveVersion(values)
+	if version == "" {
+		writeJSON(w, http.StatusBadRequest, response{Code: 400, Msg: "Lack of param version"})
 		return
 	}
 	cmd, ok := requiredString(w, values, "cmd")
@@ -103,7 +105,7 @@ func (s *Server) handleSign(w http.ResponseWriter, r *http.Request) {
 	signStarted := time.Now()
 	result, err := sess.Sign(ctx, req)
 	if err != nil {
-		writeError(w, err)
+		writeRequestError(w, r, values, err)
 		return
 	}
 	signMS := elapsedMS(signStarted)
@@ -118,7 +120,7 @@ func (s *Server) handleSign(w http.ResponseWriter, r *http.Request) {
 		resignStarted := time.Now()
 		result, err = sess.Sign(ctx, req)
 		if err != nil {
-			writeError(w, err)
+			writeRequestError(w, r, values, err)
 			return
 		}
 		resignMS = elapsedMS(resignStarted)
@@ -181,18 +183,40 @@ func (s *Server) processCallbackPackets(ctx context.Context, sess Session, packe
 		updater.SetPackets(removeECDHCallbackPackets(packets))
 	}
 
+	type callbackResult struct {
+		packet channel.SsoPacket
+		resp   exchange.SSOResponse
+		err    error
+	}
+	results := make([]callbackResult, len(ecdhPackets))
+	var wg sync.WaitGroup
 	handled := false
-	for _, packet := range ecdhPackets {
+	for i, packet := range ecdhPackets {
+		results[i].packet = packet
 		body, err := hex.DecodeString(packet.DataHex)
 		if err != nil {
 			logSignf("[sign] callback decode failed cmd=%s callback=%d err=%v\n", packet.Cmd, packet.CallbackID, err)
 			continue
 		}
-		resp, err := client.Send(ctx, packet.Cmd, body)
-		if err != nil {
-			logSignf("[sign] callback send failed cmd=%s callback=%d err=%v\n", packet.Cmd, packet.CallbackID, err)
+		wg.Add(1)
+		go func(index int, packet channel.SsoPacket, body []byte) {
+			defer wg.Done()
+			resp, err := client.Send(ctx, packet.Cmd, body)
+			results[index].resp = resp
+			results[index].err = err
+		}(i, packet, body)
+	}
+	wg.Wait()
+	for _, result := range results {
+		packet := result.packet
+		if packet.Cmd == "" {
 			continue
 		}
+		if result.err != nil {
+			logSignf("[sign] callback send failed cmd=%s callback=%d err=%v\n", packet.Cmd, packet.CallbackID, result.err)
+			continue
+		}
+		resp := result.resp
 		logSignf("[sign] callback resp cmd=%s seq=%d ret=%d responseLen=%d callback=%d\n",
 			resp.Command, resp.Sequence, resp.RetCode, len(resp.Response), packet.CallbackID)
 		if os.Getenv("QSIGN_LOG_CALLBACK_HEX") == "1" {

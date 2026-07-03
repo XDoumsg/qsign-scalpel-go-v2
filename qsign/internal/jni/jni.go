@@ -458,6 +458,10 @@ func (j QSecJni) throwUnsupported(vm *dvm.VM, event string, sig string) {
 		})
 	}
 	j.traceValue(event, sig, "unsupported")
+	if j.state != nil && j.state.Verbose {
+		fmt.Fprintf(os.Stderr, "unsupported-jni event=%s signature=%s\n", event, sig)
+	}
+	panic(UnsupportedSignatureError{Signature: sig})
 }
 
 func (j QSecJni) SetObjectField(vm *dvm.VM, obj *dvm.Object, sig string, val *dvm.Object) {

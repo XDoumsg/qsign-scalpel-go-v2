@@ -335,59 +335,156 @@ func (r *QSecRuntime) installHooks() {
 		}
 		return uint64(len(text))
 	})
+	if !installGlobalMemcpyHook(r.memcpyDetectionEnabled()) {
+		return
+	}
 	_ = r.Emu.ReplaceSymbol("memcpy", func(h *emulator.Hook) uint64 {
 		dest := h.Arg(0)
 		src := h.Arg(1)
 		size := h.Arg(2)
-		data, err := h.Emu().ReadBytes(src, size)
-		if err == nil {
-			if detection := qjni.DetectMemcpy(data); detection != nil {
-				r.Global.Set("Detection", detection)
-				r.Global.Set("Detection.source", "memcpy")
-				lr := h.LR()
-				callsite := uint64(0)
-				if lr >= 4 {
-					callsite = lr - 4
+		if executableMemcpyDest(h.Emu(), dest) {
+			data, err := h.Emu().ReadBytes(src, size)
+			if err == nil {
+				r.captureMemcpyDetection(h, dest, src, size, data)
+				if patchExecutableMemcpyPayload(data) {
+					_ = h.Emu().WriteBytes(src, data)
 				}
-				parentLR := uint64(0)
-				parentCallsite := uint64(0)
-				if fp := h.Reg(29); fp != 0 {
-					if value, err := h.Emu().ReadU64(fp + 8); err == nil {
-						parentLR = value
-						if parentLR >= 4 {
-							parentCallsite = parentLR - 4
-						}
-					}
-				}
-				if r.trace != nil {
-					r.trace.Emit("Detection", "memcpy", map[string]any{
-						"dest":           fmt.Sprintf("0x%x", dest),
-						"src":            fmt.Sprintf("0x%x", src),
-						"size":           size,
-						"lr":             fmt.Sprintf("0x%x", lr),
-						"callsite":       fmt.Sprintf("0x%x", callsite),
-						"caller":         h.Emu().NearestSym(callsite),
-						"parentLR":       fmt.Sprintf("0x%x", parentLR),
-						"parentCallsite": fmt.Sprintf("0x%x", parentCallsite),
-						"parentCaller":   h.Emu().NearestSym(parentCallsite),
-						"checkVal":       detection.CheckVal,
-						"xorVal":         detection.XorVal,
-						"maskVal":        detection.MaskVal,
-						"bitVal":         detection.BitVal,
-					})
-				}
-				if r.verbose {
-					fmt.Printf("[qsign] Detection memcpy dest=0x%x src=0x%x size=%d lr=0x%x callsite=0x%x (%s) parent=0x%x (%s) checkVal=%x\n",
-						dest, src, size, lr, callsite, h.Emu().NearestSym(callsite), parentCallsite, h.Emu().NearestSym(parentCallsite), data)
-				}
+				_ = h.Emu().WriteBytes(dest, data)
 			}
-			if patched := patchExecutableMemcpyPayload(h.Emu(), dest, data); patched {
-				_ = h.Emu().WriteBytes(src, data)
-			}
-			_ = h.Emu().WriteBytes(dest, data)
+			return dest
 		}
+		if size == 64 {
+			data, err := h.Emu().ReadBytes(src, size)
+			if err == nil {
+				r.captureMemcpyDetection(h, dest, src, size, data)
+			}
+		}
+		copyMemcpyBytes(h.Emu(), dest, src, size)
 		return dest
 	})
+}
+
+func copyMemcpyBytes(emu *emulator.Emulator, dest, src, size uint64) {
+	if err := emu.CopyBytes(dest, src, size); err == nil {
+		return
+	}
+	if data, err := emu.ReadBytes(src, size); err == nil {
+		_ = emu.WriteBytes(dest, data)
+	}
+}
+
+func (r *QSecRuntime) installMemcpyDetectionHook() {
+	if r == nil || r.Emu == nil || r.Module == nil || !installMemcpyDetectionHook(r.memcpyDetectionEnabled()) {
+		return
+	}
+	const memcpyWrapOffset = 0x9af108
+	_, _ = r.Emu.HookAddr(r.Module.Base+memcpyWrapOffset, func(h *emulator.Hook) {
+		dest := h.Arg(0)
+		src := h.Arg(1)
+		size := h.Arg(2)
+		data, err := h.Emu().ReadBytes(src, size)
+		if err != nil {
+			return
+		}
+		r.captureMemcpyDetection(h, dest, src, size, data)
+		if executableMemcpyDest(h.Emu(), dest) && patchExecutableMemcpyPayload(data) {
+			_ = h.Emu().WriteBytes(src, data)
+		}
+	})
+}
+
+func (r *QSecRuntime) captureMemcpyDetection(h *emulator.Hook, dest, src, size uint64, data []byte) {
+	if !memcpyDetectionCandidate(data) {
+		return
+	}
+	detection := qjni.DetectMemcpy(data)
+	if detection == nil {
+		return
+	}
+	r.Global.Set("Detection", detection)
+	r.Global.Set("Detection.source", "memcpy")
+	lr := h.LR()
+	callsite := uint64(0)
+	if lr >= 4 {
+		callsite = lr - 4
+	}
+	parentLR := uint64(0)
+	parentCallsite := uint64(0)
+	if fp := h.Reg(29); fp != 0 {
+		if value, err := h.Emu().ReadU64(fp + 8); err == nil {
+			parentLR = value
+			if parentLR >= 4 {
+				parentCallsite = parentLR - 4
+			}
+		}
+	}
+	if r.trace != nil {
+		r.trace.Emit("Detection", "memcpy", map[string]any{
+			"dest":           fmt.Sprintf("0x%x", dest),
+			"src":            fmt.Sprintf("0x%x", src),
+			"size":           size,
+			"lr":             fmt.Sprintf("0x%x", lr),
+			"callsite":       fmt.Sprintf("0x%x", callsite),
+			"caller":         h.Emu().NearestSym(callsite),
+			"parentLR":       fmt.Sprintf("0x%x", parentLR),
+			"parentCallsite": fmt.Sprintf("0x%x", parentCallsite),
+			"parentCaller":   h.Emu().NearestSym(parentCallsite),
+			"checkVal":       detection.CheckVal,
+			"xorVal":         detection.XorVal,
+			"maskVal":        detection.MaskVal,
+			"bitVal":         detection.BitVal,
+		})
+	}
+	if r.verbose {
+		fmt.Printf("[qsign] Detection memcpy dest=0x%x src=0x%x size=%d lr=0x%x callsite=0x%x (%s) parent=0x%x (%s) checkVal=%x\n",
+			dest, src, size, lr, callsite, h.Emu().NearestSym(callsite), parentCallsite, h.Emu().NearestSym(parentCallsite), data)
+	}
+}
+
+func (r *QSecRuntime) memcpyDetectionEnabled() bool {
+	if r == nil || r.Config == nil || r.Config.Runtime.MemcpyDetection == nil {
+		return true
+	}
+	return *r.Config.Runtime.MemcpyDetection != 0
+}
+
+func installMemcpyDetectionHook(enabled bool) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("QSIGN_MEMCPY_DETECTION"))) {
+	case "1", "true", "on", "yes":
+		return true
+	case "0", "false", "off", "no":
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("QSIGN_MEMCPY_HOOK"))) {
+	case "1", "true", "on", "yes":
+		return true
+	case "0", "false", "off", "no":
+		return false
+	}
+	if !enabled {
+		return false
+	}
+	return true
+}
+
+func installGlobalMemcpyHook(enabled bool) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("QSIGN_MEMCPY_HOOK"))) {
+	case "1", "true", "on", "yes":
+		return true
+	case "0", "false", "off", "no":
+		return false
+	default:
+		return enabled
+	}
+}
+
+func memcpyDetectionCandidate(data []byte) bool {
+	return len(data) == 64 && data[61] == 0x0a && data[62] == 0x21 && data[63] == 0x3c
+}
+
+func executableMemcpyDest(emu *emulator.Emulator, dest uint64) bool {
+	region, ok := emu.FindMemoryRegion(dest)
+	return ok && region.Prot&emulator.ProtExec != 0
 }
 
 func (r *QSecRuntime) installDlopenHooks() {

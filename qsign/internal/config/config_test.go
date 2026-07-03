@@ -13,6 +13,9 @@ func TestLoadKotlinConfig(t *testing.T) {
 	if cfg.InitVersion != "9.3.15" {
 		t.Fatalf("InitVersion = %q", cfg.InitVersion)
 	}
+	if cfg.Runtime.MemcpyDetection == nil || *cfg.Runtime.MemcpyDetection != 1 {
+		t.Fatalf("Runtime.MemcpyDetection = %v", cfg.Runtime.MemcpyDetection)
+	}
 	if protocol, ok := cfg.Protocol("9.3.15"); !ok {
 		t.Fatal("missing 9.3.15 protocol")
 	} else if protocol.Qua != "V1_AND_SQ_9.3.15_14880_YYB_D" || protocol.Code != "14880" || protocol.AppID != 537369799 {

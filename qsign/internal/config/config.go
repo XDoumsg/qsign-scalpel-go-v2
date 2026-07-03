@@ -8,21 +8,22 @@ import (
 )
 
 type Config struct {
-	Server                          ServerConfig `json:"server"`
-	Key                             string       `json:"key"`
-	Unidbg                          UnidbgConfig `json:"unidbg"`
-	CommonFiles                     string       `json:"common_files"`
-	InitVersion                     string       `json:"init_version"`
-	AllowedVersions                 []string     `json:"allowed_versions"`
-	Protocols                       []Protocol   `json:"protocols"`
-	ShareToken                      bool         `json:"share_token"`
-	AutoRegister                    bool         `json:"auto_register"`
-	MaxSessionCount                 int          `json:"max_session_count"`
-	SessionMaxAgeSeconds            int          `json:"session_max_age_seconds"`
-	SessionIdleTimeoutSeconds       int          `json:"session_idle_timeout_seconds"`
-	SessionRotationConcurrencyLimit int          `json:"session_rotation_concurrency_limit"`
-	SignConcurrencyLimit            int          `json:"sign_concurrency_limit"`
-	Stats                           StatsConfig  `json:"stats"`
+	Server                          ServerConfig  `json:"server"`
+	Key                             string        `json:"key"`
+	Unidbg                          UnidbgConfig  `json:"unidbg"`
+	CommonFiles                     string        `json:"common_files"`
+	InitVersion                     string        `json:"init_version"`
+	AllowedVersions                 []string      `json:"allowed_versions"`
+	Protocols                       []Protocol    `json:"protocols"`
+	ShareToken                      bool          `json:"share_token"`
+	AutoRegister                    bool          `json:"auto_register"`
+	MaxSessionCount                 int           `json:"max_session_count"`
+	SessionMaxAgeSeconds            int           `json:"session_max_age_seconds"`
+	SessionIdleTimeoutSeconds       int           `json:"session_idle_timeout_seconds"`
+	SessionRotationConcurrencyLimit int           `json:"session_rotation_concurrency_limit"`
+	SignConcurrencyLimit            int           `json:"sign_concurrency_limit"`
+	Stats                           StatsConfig   `json:"stats"`
+	Runtime                         RuntimeConfig `json:"runtime"`
 }
 
 type ServerConfig struct {
@@ -44,6 +45,10 @@ type StatsConfig struct {
 	FlushIntervalSeconds int    `json:"flush_interval_seconds"`
 	MaxDBSizeMB          int    `json:"max_db_size_mb"`
 	IncludeHealth        bool   `json:"include_health"`
+}
+
+type RuntimeConfig struct {
+	MemcpyDetection *int `json:"memcpy_detection"`
 }
 
 type Protocol struct {

@@ -30,9 +30,7 @@ func TestQsecEstValueMigratedFromKotlin(t *testing.T) {
 			t.Fatalf("id %d = %q, want %q", id, got, want)
 		}
 	}
-	if got := qsecEstValue(ctx, 106); got != "" {
-		t.Fatalf("unsupported id = %q", got)
-	}
+	assertPanics(t, func() { qsecEstValue(ctx, 106) })
 	if !vm.ExceptionCheck() {
 		t.Fatal("unsupported QSecEst ID should set pending exception like Kotlin error(...)")
 	}
@@ -171,9 +169,7 @@ func TestSecProtocolHandlersUseProfileValues(t *testing.T) {
 		t.Fatalf("3.5.1 code = %d", got)
 	}
 	ctx.State.Version = "9.1.16"
-	if got := code(ctx); got != 0 {
-		t.Fatalf("unsupported code = %d", got)
-	}
+	assertPanics(t, func() { code(ctx) })
 	if !vm.ExceptionCheck() {
 		t.Fatal("unsupported secprotocol version should set a pending exception")
 	}
@@ -292,6 +288,25 @@ func TestChannelProxySendMessageMatchesKotlinPacketBranch(t *testing.T) {
 	handler(ctx)
 	if len(packets) != 1 {
 		t.Fatalf("callback -1 should be ignored, packets = %+v", packets)
+	}
+
+	inner, ok := registry.Void("com/tencent/mobileqq/channel/ChannelProxy->sendMessageInner(Ljava/lang/String;[BJ)V")
+	if !ok {
+		t.Fatal("missing ChannelProxy.sendMessageInner handler")
+	}
+	ctx.Args = dvm.NewVaList(vm, []uint64{uint64(cmd), uint64(body), 5678})
+	inner(ctx)
+	if len(packets) != 2 {
+		t.Fatalf("sendMessageInner should append packet, packets = %+v", packets)
+	}
+	if packets[1].cmd != "wtlogin.login" || packets[1].dataHex != "0102ff" || packets[1].callbackID != 5678 {
+		t.Fatalf("sendMessageInner packet = %+v", packets[1])
+	}
+
+	ctx.Args = dvm.NewVaList(vm, []uint64{uint64(cmd), uint64(body), uint64(^uint64(0))})
+	inner(ctx)
+	if len(packets) != 2 {
+		t.Fatalf("sendMessageInner callback -1 should be ignored, packets = %+v", packets)
 	}
 }
 

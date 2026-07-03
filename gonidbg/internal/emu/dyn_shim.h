@@ -51,6 +51,7 @@ int dyn_mem_unmap(dyn_engine *e, uint64_t addr, uint64_t size);
 int dyn_mem_protect(dyn_engine *e, uint64_t addr, uint64_t size, uint32_t prot);
 int dyn_mem_write(dyn_engine *e, uint64_t addr, const void *p, uint64_t n);
 int dyn_mem_read(dyn_engine *e, uint64_t addr, void *p, uint64_t n);
+int dyn_mem_copy(dyn_engine *e, uint64_t dst, uint64_t src, uint64_t n);
 
 // Run from begin; stops cleanly when guest PC reaches `until` (executed via a
 // deliberate no-execute fault), when dyn_emu_stop is called from a callback, or

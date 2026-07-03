@@ -1,6 +1,6 @@
 {
   "server": {
-    "host": "127.0.0.1",
+    "host": "0.0.0.0",
     "port": 8088
   },
   "key": "114514",
@@ -25,12 +25,15 @@
     "dynarmic": false,
     "debug": false
   },
+  "runtime": {
+    "memcpy_detection": 1
+  },
   "qrapi_compat": {
-    "listen": ["127.0.0.1:8090", "127.0.0.1:8091"],
+    "listen": ["0.0.0.0:8090", "0.0.0.0:8091"],
     "engine": "dynarmic",
-    "default_version": "9.1.55",
+    "default_version": "9.3.15",
     "port_default_versions": {
-      "8090": "9.1.55",
+      "8090": "9.3.15",
       "8091": "8.9.68"
     }
   },

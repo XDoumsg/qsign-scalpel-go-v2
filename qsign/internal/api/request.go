@@ -30,9 +30,13 @@ func (s *Server) fetchSession(w http.ResponseWriter, ctx context.Context, values
 		GUID:      strings.ToLower(firstNonEmpty(values["guid"])),
 		Qimei36:   strings.ToLower(firstNonEmpty(values["qimei36"])),
 	}
-	version := firstNonEmpty(values["version"])
+	version := s.effectiveVersion(values)
 	sess, err := s.FetchSession(ctx, input, version)
 	if err != nil {
+		if status, resp := errorResponse(err); status >= http.StatusInternalServerError || resp.Code >= 500 {
+			fmt.Printf("[qsign] fetch session error status=%d code=%d uin=%s version=%s android_id=%s guid_set=%t qimei36_set=%t err=%v\n",
+				status, resp.Code, values["uin"], version, input.AndroidID, input.GUID != "", input.Qimei36 != "", err)
+		}
 		writeError(w, err)
 		return nil, input, false
 	}
@@ -108,6 +112,17 @@ func (s *Server) quaForVersion(w http.ResponseWriter, values map[string]string, 
 		return "", false
 	}
 	return protocol.Qua, true
+}
+
+func (s *Server) effectiveVersion(values map[string]string) string {
+	version := firstNonEmpty(values["version"])
+	if version != "" {
+		return version
+	}
+	if s.Config != nil {
+		return strings.TrimSpace(s.Config.InitVersion)
+	}
+	return ""
 }
 
 func readValues(r *http.Request) (map[string]string, error) {

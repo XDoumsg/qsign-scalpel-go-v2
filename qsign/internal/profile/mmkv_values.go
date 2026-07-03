@@ -35,6 +35,10 @@ func MMKVValues() map[string]string {
 		"ASSIST-LIST-20231221":                             "[]",
 		"ASSIST-OPENED-20231221":                           "[]",
 		"SYSTEM_STARTTIME-20240104":                        "1673390376000",
+		"o3_sign_duration_20251016":                        "100",
+		"o3_sign_enable_20251016":                          "1",
+		"o3_sign_sample_20251016":                          "9000",
+		"v_c_d_t_t_202521291719":                           "3",
 	}
 }
 
@@ -60,6 +64,7 @@ func QSecMMKVValues() map[string]string {
 		"HighReliabilityReporterCache":    "",
 		"ASSIST-LIST-20241209":            "[]",
 		"ASSIST-OPENED-20241209":          "[]",
+		"yyb_token_202507301625_1":        "",
 	}
 }
 

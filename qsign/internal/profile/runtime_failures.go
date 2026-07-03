@@ -52,6 +52,15 @@ func RuntimeDataUserErrno(path string) (int, bool) {
 	}
 }
 
+func RuntimeDataDataErrno(packageName string, path string) (int, bool) {
+	switch path {
+	case "/data/data/" + packageName + "/files/mmkv/shamrock_config":
+		return ErrnoENOENT, true
+	default:
+		return 0, false
+	}
+}
+
 func RuntimeDirEntries(packageName string, pid int, path string) ([]DirEntry, bool) {
 	switch path {
 	case "/dev/__properties__":

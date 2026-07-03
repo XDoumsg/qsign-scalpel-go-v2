@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"qsign/internal/env"
 	"qsign/internal/profile"
 	"qsign/internal/qq"
@@ -37,12 +38,12 @@ func (s *Session) withSerialTimeout(ctx context.Context, timeout time.Duration, 
 	}
 	if timeout <= 0 {
 		defer s.release()
-		return fn()
+		return runSerialFunc(fn)
 	}
 	done := make(chan error, 1)
 	go func() {
 		defer s.release()
-		done <- fn()
+		done <- runSerialFunc(fn)
 	}()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -58,6 +59,19 @@ func (s *Session) withSerialTimeout(ctx context.Context, timeout time.Duration, 
 		}
 		return ctx.Err()
 	}
+}
+
+func runSerialFunc(fn func() error) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if recoveredErr, ok := recovered.(error); ok {
+				err = recoveredErr
+				return
+			}
+			err = fmt.Errorf("session panic: %v", recovered)
+		}
+	}()
+	return fn()
 }
 
 func (s *Session) abandonAfter(done <-chan error) {

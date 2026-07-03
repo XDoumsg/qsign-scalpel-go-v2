@@ -126,9 +126,7 @@ func TestFileCanReadMatchesKotlinBlockedPathsBeforeFallback(t *testing.T) {
 	}
 
 	obj := &dvm.Object{Class: vm.ResolveClass("java/io/File"), Value: "/data/user/0/com.tencent.mobileqq/files"}
-	if j.CallBooleanMethodV(vm, obj, "java/io/File->canRead()Z", nil) {
-		t.Fatal("canRead regular path should return the JNI default false after unsupported fallback")
-	}
+	assertPanics(t, func() { j.CallBooleanMethodV(vm, obj, "java/io/File->canRead()Z", nil) })
 	if !vm.ExceptionCheck() {
 		t.Fatal("canRead regular path should set unsupported pending exception like Kotlin super fallback")
 	}
@@ -144,7 +142,7 @@ func TestQSecJniUnsupportedFallbackSetsPendingException(t *testing.T) {
 	check := func(name string, call func()) {
 		t.Helper()
 		vm.ExceptionClear()
-		call()
+		assertPanics(t, call)
 		if !vm.ExceptionCheck() {
 			t.Fatalf("%s should set UnsupportedOperationException", name)
 		}
@@ -156,65 +154,43 @@ func TestQSecJniUnsupportedFallbackSetsPendingException(t *testing.T) {
 	}
 
 	check("CallStaticObjectMethodV", func() {
-		if got := j.CallStaticObjectMethodV(vm, cls, "com/example/Missing->object()Ljava/lang/String;", nil); got != nil {
-			t.Fatalf("CallStaticObjectMethodV = %#v", got)
-		}
+		j.CallStaticObjectMethodV(vm, cls, "com/example/Missing->object()Ljava/lang/String;", nil)
 	})
 	check("CallStaticIntMethodV", func() {
-		if got := j.CallStaticIntMethodV(vm, cls, "com/example/Missing->intValue()I", nil); got != 0 {
-			t.Fatalf("CallStaticIntMethodV = %d", got)
-		}
+		j.CallStaticIntMethodV(vm, cls, "com/example/Missing->intValue()I", nil)
 	})
 	check("CallStaticBooleanMethodV", func() {
-		if got := j.CallStaticBooleanMethodV(vm, cls, "com/example/Missing->bool()Z", nil); got {
-			t.Fatal("CallStaticBooleanMethodV = true")
-		}
+		j.CallStaticBooleanMethodV(vm, cls, "com/example/Missing->bool()Z", nil)
 	})
 	check("CallStaticVoidMethodV", func() {
 		j.CallStaticVoidMethodV(vm, cls, "com/example/Missing->voidValue()V", nil)
 	})
 	check("CallObjectMethodV", func() {
-		if got := j.CallObjectMethodV(vm, obj, "com/example/Missing->object()Ljava/lang/String;", nil); got != nil {
-			t.Fatalf("CallObjectMethodV = %#v", got)
-		}
+		j.CallObjectMethodV(vm, obj, "com/example/Missing->object()Ljava/lang/String;", nil)
 	})
 	check("CallBooleanMethodV", func() {
-		if got := j.CallBooleanMethodV(vm, obj, "com/example/Missing->bool()Z", nil); got {
-			t.Fatal("CallBooleanMethodV = true")
-		}
+		j.CallBooleanMethodV(vm, obj, "com/example/Missing->bool()Z", nil)
 	})
 	check("CallVoidMethodV", func() {
 		j.CallVoidMethodV(vm, obj, "com/example/Missing->voidValue()V", nil)
 	})
 	check("CallIntMethodV", func() {
-		if got := j.CallIntMethodV(vm, obj, "com/example/Missing->intValue()I", nil); got != 0 {
-			t.Fatalf("CallIntMethodV = %d", got)
-		}
+		j.CallIntMethodV(vm, obj, "com/example/Missing->intValue()I", nil)
 	})
 	check("NewObjectV", func() {
-		if got := j.NewObjectV(vm, cls, "com/example/Missing-><init>()V", nil); got != nil {
-			t.Fatalf("NewObjectV = %#v", got)
-		}
+		j.NewObjectV(vm, cls, "com/example/Missing-><init>()V", nil)
 	})
 	check("GetStaticObjectField", func() {
-		if got := j.GetStaticObjectField(vm, cls, "com/example/Missing->object:Ljava/lang/String;"); got != nil {
-			t.Fatalf("GetStaticObjectField = %#v", got)
-		}
+		j.GetStaticObjectField(vm, cls, "com/example/Missing->object:Ljava/lang/String;")
 	})
 	check("GetStaticIntField", func() {
-		if got := j.GetStaticIntField(vm, cls, "com/example/Missing->intValue:I"); got != 0 {
-			t.Fatalf("GetStaticIntField = %d", got)
-		}
+		j.GetStaticIntField(vm, cls, "com/example/Missing->intValue:I")
 	})
 	check("GetObjectField", func() {
-		if got := j.GetObjectField(vm, obj, "com/example/Missing->object:Ljava/lang/String;"); got != nil {
-			t.Fatalf("GetObjectField = %#v", got)
-		}
+		j.GetObjectField(vm, obj, "com/example/Missing->object:Ljava/lang/String;")
 	})
 	check("GetIntField", func() {
-		if got := j.GetIntField(vm, obj, "com/example/Missing->intValue:I"); got != 0 {
-			t.Fatalf("GetIntField = %d", got)
-		}
+		j.GetIntField(vm, obj, "com/example/Missing->intValue:I")
 	})
 	check("SetObjectField", func() {
 		j.SetObjectField(vm, obj, "com/example/Missing->object:Ljava/lang/String;", nil)

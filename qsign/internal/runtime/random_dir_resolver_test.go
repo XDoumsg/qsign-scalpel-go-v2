@@ -85,7 +85,7 @@ func TestFileResolverRealFileMappings(t *testing.T) {
 	}
 }
 
-func TestFileResolverMissingAPKMatchesKotlinENOENT(t *testing.T) {
+func TestFileResolverMissingAPKPanicsForMissingFilesystemEnvironment(t *testing.T) {
 	root := t.TempDir()
 	common := filepath.Join(root, "qsign", "library", "common")
 	if err := os.MkdirAll(common, 0o755); err != nil {
@@ -94,19 +94,17 @@ func TestFileResolverMissingAPKMatchesKotlinENOENT(t *testing.T) {
 	cfg := &config.Config{CommonFiles: "library/common"}
 	protocol := config.Protocol{Path: "library/9.1.16", PackageName: "com.tencent.mobileqq"}
 	resolver := FileResolver(FileResolverOptions{Env: env.Data{Protocol: protocol}, RepoRoot: root, Config: cfg, Protocol: protocol}, nil)
-	_, ok, err := resolver("/data/app/~~vbcRLwPxS0GyVfqT-nCYrQ==/com.tencent.mobileqq-xJKJPVp9lorkCgR_w5zhyA==/base.apk")
-	if !ok || err == nil || !strings.Contains(err.Error(), "errno 2") {
-		t.Fatalf("missing base.apk ok=%v err=%v, want Kotlin ENOENT", ok, err)
-	}
+	assertRuntimePanicsWithMissingFilesystem(t, func() {
+		_, _, _ = resolver("/data/app/~~vbcRLwPxS0GyVfqT-nCYrQ==/com.tencent.mobileqq-xJKJPVp9lorkCgR_w5zhyA==/base.apk")
+	})
 }
 
-func TestFileResolverUnknownAppPathFallsThroughLikeKotlin(t *testing.T) {
+func TestFileResolverUnknownAppPathPanicsForMissingFilesystemEnvironment(t *testing.T) {
 	protocol := config.Protocol{Path: "library/9.1.16", PackageName: "com.tencent.mobileqq"}
 	resolver := FileResolver(FileResolverOptions{Env: env.Data{Protocol: protocol}, RepoRoot: t.TempDir(), Protocol: protocol}, nil)
-	data, ok, err := resolver("/data/app/~~vbcRLwPxS0GyVfqT-nCYrQ==/com.tencent.mobileqq-xJKJPVp9lorkCgR_w5zhyA==/oat/arm64/base.odex")
-	if data != nil || ok || err != nil {
-		t.Fatalf("unknown app path data=%q ok=%v err=%v, want unresolved fallthrough", data, ok, err)
-	}
+	assertRuntimePanicsWithMissingFilesystem(t, func() {
+		_, _, _ = resolver("/data/app/~~vbcRLwPxS0GyVfqT-nCYrQ==/com.tencent.mobileqq-xJKJPVp9lorkCgR_w5zhyA==/oat/arm64/base.odex")
+	})
 }
 
 func TestFileResolverAPKMappingUsesDefaultCommonFilesWithoutConfig(t *testing.T) {
@@ -142,27 +140,13 @@ func TestFileResolverFekitMappingUsesCoreLibraryPathWithoutConfig(t *testing.T) 
 	}
 }
 
-func TestFileResolverKotlinMapsFixture(t *testing.T) {
-	root := t.TempDir()
-	mapsDir := filepath.Join(root, "qsign", "internal", "runtime", "testdata")
-	if err := os.MkdirAll(mapsDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	content := `package org.open.kqunidbg.unidbg.env.files
-
-fun fetchMaps(): ByteArray {
-    return """
+func TestParseMapsFixture(t *testing.T) {
+	data, ok := parseMapsFixture(`
         1000-2000 r--p 00000000 00:00 0 /system/lib64/libc.so
         2000-3000 rw-p 00000000 00:00 0 [stack]
-    """.trimIndent().toByteArray()
-}`
-	if err := os.WriteFile(filepath.Join(mapsDir, "maps.kt"), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	resolver := FileResolver(FileResolverOptions{Env: envDataForTest(), RepoRoot: root}, nil)
-	data, ok, err := resolver("/proc/self/maps")
-	if err != nil || !ok {
-		t.Fatalf("maps ok=%v err=%v", ok, err)
+`, "test fixture")
+	if !ok {
+		t.Fatal("maps fixture did not resolve")
 	}
 	got := string(data)
 	if !strings.Contains(got, "/system/lib64/libc.so") || !strings.Contains(got, "[stack]") {
@@ -173,12 +157,21 @@ fun fetchMaps(): ByteArray {
 	}
 }
 
-func TestFileResolverKotlinMapsFixtureMissingFallsThrough(t *testing.T) {
+func TestFileResolverMapsFixtureUsesEmbeddedData(t *testing.T) {
 	resolver := FileResolver(FileResolverOptions{Env: envDataForTest(), RepoRoot: t.TempDir()}, nil)
 	data, ok, err := resolver("/proc/self/maps")
-	if err != nil || ok || data != nil {
-		t.Fatalf("maps missing data=%v ok=%v err=%v", data, ok, err)
+	if err != nil || !ok {
+		t.Fatalf("embedded maps ok=%v err=%v", ok, err)
 	}
+	if !strings.Contains(string(data), "/data/app/") {
+		t.Fatalf("embedded maps fixture did not look populated: len=%d", len(data))
+	}
+}
+
+func TestParseMapsFixtureInvalidPanics(t *testing.T) {
+	assertRuntimePanicsWithMissingFilesystem(t, func() {
+		_, _ = parseMapsFixture("", "test fixture")
+	})
 }
 
 func envDataForTest() env.Data {

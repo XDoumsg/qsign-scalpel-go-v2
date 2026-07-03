@@ -127,6 +127,10 @@ func AndroidProperties() map[string]string {
 		"ro.config.ringtone":              "Ring_Synth_04.ogg",
 		"ro.recovery_id":                  "0x11451419",
 		"gsm.version.baseband":            "MOLY.LR12A.R3.MP.V79.P10",
+		"ro.boot.verifiedbootstate":       "green",
+		"ro.soc.model":                    "SM8150",
+		"ro.soc.id":                       "",
+		"ro.product.model":                "MI 9",
 	}
 }
 

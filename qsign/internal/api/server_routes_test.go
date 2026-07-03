@@ -113,6 +113,36 @@ func TestSignAcceptsJSONAndFetchesSession(t *testing.T) {
 	}
 }
 
+func TestSignDefaultsVersionFromConfig(t *testing.T) {
+	fake := &fakeSession{}
+	var gotVersion string
+	server := New(func(_ context.Context, _ env.Data, version string) (Session, error) {
+		gotVersion = version
+		return fake, nil
+	})
+	server.Config = &config.Config{
+		InitVersion: "9.3.15",
+		Protocols: []config.Protocol{{
+			Version: "9.3.15",
+			Qua:     "V1_AND_SQ_9.3.15_14880_YYB_D",
+		}},
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/sign?uin=10086&androidId=01&guid=01&cmd=wtlogin.login&seq=1&buffer=0a", nil)
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", resp.Code, resp.Body.String())
+	}
+	if gotVersion != "9.3.15" {
+		t.Fatalf("fetch version = %q", gotVersion)
+	}
+	if fake.signReq.Qua != "V1_AND_SQ_9.3.15_14880_YYB_D" {
+		t.Fatalf("qua = %q", fake.signReq.Qua)
+	}
+}
+
 func (f *fakeSessionController) AddWorker(_ context.Context, version string, count int) (int, error) {
 	f.addVersion = version
 	f.addCount = count
@@ -179,6 +209,7 @@ func TestIndexReportsProtocolsAndWorkerCounts(t *testing.T) {
 	server := New(func(context.Context, env.Data, string) (Session, error) {
 		return &fakeSession{}, nil
 	})
+	server.APIKey = "secret"
 	server.Config = &config.Config{
 		Protocols: []config.Protocol{{
 			Version: "9.1.55",
@@ -190,6 +221,13 @@ func TestIndexReportsProtocolsAndWorkerCounts(t *testing.T) {
 
 	resp := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("missing key status = %d body=%s", resp.Code, resp.Body.String())
+	}
+
+	resp = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/?key=secret", nil)
 	server.Handler().ServeHTTP(resp, req)
 
 	if resp.Code != http.StatusOK {

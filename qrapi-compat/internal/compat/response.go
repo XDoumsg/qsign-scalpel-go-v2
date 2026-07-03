@@ -23,3 +23,7 @@ func Success(data any) LegacyResponse {
 func Failure(code int, message string) LegacyResponse {
 	return LegacyResponse{Code: code, Message: message}
 }
+
+func FailureWithData(code int, message string, data any) LegacyResponse {
+	return LegacyResponse{Code: code, Message: message, Data: data}
+}
