@@ -111,6 +111,10 @@ type SessionStatus struct {
 	OpenForSeconds      int64  `json:"open_for_seconds"`
 	LastUsedUnix        int64  `json:"last_used_unix,omitempty"`
 	IdleForSeconds      int64  `json:"idle_for_seconds"`
+	LastCmd             string `json:"last_cmd,omitempty"`
+	LastCode            int    `json:"last_code"`
+	LastElapsedMS       int64  `json:"last_elapsed_ms"`
+	LastExecutedUnix    int64  `json:"last_executed_unix,omitempty"`
 	ExpiresIdleInSecond int64  `json:"expires_idle_in_seconds,omitempty"`
 	ExpiresAgeInSeconds int64  `json:"expires_age_in_seconds,omitempty"`
 	UseCount            int64  `json:"use_count"`

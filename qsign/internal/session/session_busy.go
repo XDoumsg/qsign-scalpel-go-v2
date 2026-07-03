@@ -9,6 +9,7 @@ import (
 	"qsign/internal/qq"
 	"qsign/internal/runtime"
 	"qsign/internal/sign"
+	"time"
 )
 
 func (s *Session) IsBusy() bool {
@@ -74,6 +75,7 @@ func New(ctx context.Context, opts Options) (*Session, error) {
 }
 
 func (s *Session) Sign(ctx context.Context, req sign.Request) (*sign.Result, error) {
+	started := time.Now()
 	var result *sign.Result
 	err := s.withSerial(ctx, func() error {
 		if s.signer != nil {
@@ -89,8 +91,10 @@ func (s *Session) Sign(ctx context.Context, req sign.Request) (*sign.Result, err
 		return err
 	})
 	if err != nil {
+		s.recordExecution(req.Cmd, started, err)
 		return nil, err
 	}
+	s.recordExecution(req.Cmd, started, nil)
 	return result, nil
 }
 
@@ -157,6 +161,7 @@ func sameEnv(a, b env.Data) bool {
 }
 
 func (s *Session) Energy(ctx context.Context, req qq.EnergyRequest) ([]byte, error) {
+	started := time.Now()
 	var result []byte
 	err := s.withSerial(ctx, func() error {
 		if s.Runtime == nil {
@@ -167,8 +172,10 @@ func (s *Session) Energy(ctx context.Context, req qq.EnergyRequest) ([]byte, err
 		return err
 	})
 	if err != nil {
+		s.recordExecution(firstNonEmpty(req.Data, "energy"), started, err)
 		return nil, err
 	}
+	s.recordExecution(firstNonEmpty(req.Data, "energy"), started, nil)
 	return result, nil
 }
 
@@ -272,6 +279,7 @@ func (s *Session) OnNativeReceive(ctx context.Context, cmd string, data []byte, 
 }
 
 func (s *Session) CmdWhiteList(ctx context.Context) ([]string, error) {
+	started := time.Now()
 	var result []string
 	err := s.withSerial(ctx, func() error {
 		if s.Runtime == nil {
@@ -282,12 +290,15 @@ func (s *Session) CmdWhiteList(ctx context.Context) ([]string, error) {
 		return err
 	})
 	if err != nil {
+		s.recordExecution("get_cmd_whitelist", started, err)
 		return nil, err
 	}
+	s.recordExecution("get_cmd_whitelist", started, nil)
 	return result, nil
 }
 
 func (s *Session) GetEst(ctx context.Context) ([]byte, error) {
+	started := time.Now()
 	var result []byte
 	err := s.withSerial(ctx, func() error {
 		if s.Runtime == nil {
@@ -298,8 +309,10 @@ func (s *Session) GetEst(ctx context.Context) ([]byte, error) {
 		return err
 	})
 	if err != nil {
+		s.recordExecution("get_est", started, err)
 		return nil, err
 	}
+	s.recordExecution("get_est", started, nil)
 	return result, nil
 }
 
@@ -320,6 +333,7 @@ func (s *Session) EstInfo(ctx context.Context) (string, error) {
 }
 
 func (s *Session) GetXwDebugID(ctx context.Context, uin string) ([]byte, error) {
+	started := time.Now()
 	var result []byte
 	err := s.withSerial(ctx, func() error {
 		if s.Runtime == nil {
@@ -330,12 +344,15 @@ func (s *Session) GetXwDebugID(ctx context.Context, uin string) ([]byte, error) 
 		return err
 	})
 	if err != nil {
+		s.recordExecution("xwdebug", started, err)
 		return nil, err
 	}
+	s.recordExecution("xwdebug", started, nil)
 	return result, nil
 }
 
 func (s *Session) ByteData(ctx context.Context, req qq.ByteDataRequest) ([]byte, error) {
+	started := time.Now()
 	var result []byte
 	err := s.withSerial(ctx, func() error {
 		if s.Runtime == nil {
@@ -346,8 +363,10 @@ func (s *Session) ByteData(ctx context.Context, req qq.ByteDataRequest) ([]byte,
 		return err
 	})
 	if err != nil {
+		s.recordExecution(firstNonEmpty(req.Data, "bytedata"), started, err)
 		return nil, err
 	}
+	s.recordExecution(firstNonEmpty(req.Data, "bytedata"), started, nil)
 	return result, nil
 }
 

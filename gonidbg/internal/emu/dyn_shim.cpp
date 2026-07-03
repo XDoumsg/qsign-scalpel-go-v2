@@ -17,6 +17,10 @@
 #include <unordered_map>
 #include <vector>
 
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 using namespace Dynarmic;
 
 // Go trampolines (exported from dynarmic_cgo.go). Named goDyn* so they never
@@ -276,6 +280,12 @@ size_t code_cache_size() {
 	return std::max(bytes, MIN_CODE_CACHE_SIZE);
 }
 
+void trim_process_heap() {
+#if defined(__GLIBC__)
+	malloc_trim(0);
+#endif
+}
+
 // ---- Callbacks -> Engine memory / Go --------------------------------------
 std::optional<std::uint32_t> Callbacks::MemoryReadCode(A64::VAddr vaddr) {
 	// Treat the call's `until` address as a no-execute trap so a return to it
@@ -389,6 +399,7 @@ void dyn_free(dyn_engine *h) {
 	delete e->jit;
 	delete e->monitor;
 	delete e;
+	trim_process_heap();
 }
 
 const char *dyn_strerror(int code) {

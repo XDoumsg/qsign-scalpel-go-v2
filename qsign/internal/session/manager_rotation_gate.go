@@ -417,6 +417,12 @@ func (m *Manager) Status() Status {
 				if entry.session != nil {
 					ss.Busy = entry.session.IsBusy()
 					ss.Closed = entry.session.IsClosed()
+					if exec, ok := entry.session.LastExecution(); ok {
+						ss.LastCmd = exec.Cmd
+						ss.LastCode = exec.Code
+						ss.LastElapsedMS = exec.ElapsedMS
+						ss.LastExecutedUnix = exec.ExecutedUnix
+					}
 					if ss.UIN == 0 {
 						ss.UIN = entry.session.Env.UIN
 					}

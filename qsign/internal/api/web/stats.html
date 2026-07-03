@@ -120,8 +120,8 @@ tbody tr:hover { background:#fbfdff; }
     <h2>会话情况</h2>
     {{if .SessionPools}}
     <div class="table-wrap"><table>
-      <thead><tr><th>UIN</th><th>Version</th><th>Index</th><th>Status</th><th class="num">Open</th><th class="num">Use</th><th class="num">Idle</th><th class="num">Idle TTL</th><th class="num">Age TTL</th></tr></thead>
-      <tbody>{{range .SessionPools}}{{$pool := .}}{{range .Sessions}}<tr><td>{{if .UIN}}{{.UIN}}{{else}}{{$pool.UIN}}{{end}}</td><td>{{if .Version}}{{.Version}}{{else}}{{$pool.Version}}{{end}}</td><td>{{.Index}}</td><td>{{if .Closed}}closed{{else if .Busy}}busy{{else}}idle{{end}}</td><td class="num">{{durationSeconds .OpenForSeconds}}</td><td class="num">{{.UseCount}}</td><td class="num">{{durationSeconds .IdleForSeconds}}</td><td class="num">{{durationSeconds .ExpiresIdleInSecond}}</td><td class="num">{{durationSeconds .ExpiresAgeInSeconds}}</td></tr>{{end}}{{end}}</tbody>
+      <thead><tr><th>UIN</th><th>Version</th><th>Index</th><th>Status</th><th>Last Cmd</th><th class="num">Last Code</th><th class="num">Last ms</th><th class="num">Open</th><th class="num">Use</th><th class="num">Idle</th><th class="num">Idle TTL</th><th class="num">Age TTL</th></tr></thead>
+      <tbody>{{range .SessionPools}}{{$pool := .}}{{range .Sessions}}<tr><td>{{if .UIN}}{{.UIN}}{{else}}{{$pool.UIN}}{{end}}</td><td>{{if .Version}}{{.Version}}{{else}}{{$pool.Version}}{{end}}</td><td>{{.Index}}</td><td>{{if .Closed}}closed{{else if .Busy}}busy{{else}}idle{{end}}</td><td>{{.LastCmd}}</td><td class="num">{{.LastCode}}</td><td class="num">{{.LastElapsedMS}}</td><td class="num">{{durationSeconds .OpenForSeconds}}</td><td class="num">{{.UseCount}}</td><td class="num">{{durationSeconds .IdleForSeconds}}</td><td class="num">{{durationSeconds .ExpiresIdleInSecond}}</td><td class="num">{{durationSeconds .ExpiresAgeInSeconds}}</td></tr>{{end}}{{end}}</tbody>
     </table></div>
     {{else}}<div class="empty">暂无会话</div>{{end}}
   </section>

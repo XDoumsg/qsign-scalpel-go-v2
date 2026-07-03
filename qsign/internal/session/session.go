@@ -8,6 +8,7 @@ import (
 	"qsign/internal/runtime"
 	"qsign/internal/sign"
 	"qsign/internal/tracejson"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -45,6 +46,51 @@ type Session struct {
 	serial        chan struct{}
 	closed        atomic.Bool
 	runtimeClosed atomic.Bool
+	lastExec      atomic.Value
 }
 
 type Signer func(ctx context.Context, req sign.Request) (*sign.Result, error)
+
+type ExecutionStatus struct {
+	Cmd          string
+	Code         int
+	ElapsedMS    int64
+	ExecutedUnix int64
+}
+
+func (s *Session) recordExecution(cmd string, started time.Time, err error) {
+	if s == nil {
+		return
+	}
+	code := 0
+	if err != nil {
+		code = 500
+	}
+	s.lastExec.Store(ExecutionStatus{
+		Cmd:          cmd,
+		Code:         code,
+		ElapsedMS:    time.Since(started).Milliseconds(),
+		ExecutedUnix: time.Now().Unix(),
+	})
+}
+
+func (s *Session) LastExecution() (ExecutionStatus, bool) {
+	if s == nil {
+		return ExecutionStatus{}, false
+	}
+	value := s.lastExec.Load()
+	if value == nil {
+		return ExecutionStatus{}, false
+	}
+	status, ok := value.(ExecutionStatus)
+	return status, ok
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value = strings.TrimSpace(value); value != "" {
+			return value
+		}
+	}
+	return ""
+}
