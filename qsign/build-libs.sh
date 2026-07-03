@@ -71,14 +71,14 @@ if [ -d "$UC_VENDOR/include/unicorn" ]; then
   export CGO_CFLAGS="-I$UC_VENDOR/include -fno-sanitize=undefined ${CGO_CFLAGS:-}"
   UCLIB=$(find "$UC_VENDOR" -type f \( -name 'libunicorn*.dylib' -o -name 'libunicorn*.so*' \) | head -1 || true)
 else
-  echo "[error] $UC_VENDOR/include/unicorn not found — run TARGET=$TARGET ENGINE=unicorn ../third_party/build-engines.sh first"
+  echo "[error] $UC_VENDOR/include/unicorn not found — run TARGET=$TARGET ENGINE=unicorn ../third_party/engines/build.sh first"
   exit 1
 fi
 export CGO_CFLAGS_ALLOW='.*'
 
 if [ "$STATIC_UNICORN" = "1" ]; then
   if [ ! -f "$UC_VENDOR/lib/libunicorn.a" ]; then
-    echo "[error] $UC_VENDOR/lib/libunicorn.a not found — run TARGET=$TARGET ENGINE=unicorn ../third_party/build-engines.sh first"
+    echo "[error] $UC_VENDOR/lib/libunicorn.a not found — run TARGET=$TARGET ENGINE=unicorn ../third_party/engines/build.sh first"
     exit 1
   fi
   export CGO_CFLAGS="$CGO_CFLAGS -DGONIDBG_UNICORN_STATIC"
@@ -89,7 +89,7 @@ TAGS="$ENGINE_TAGS"
 if [ "$WITH_DYNARMIC" = "1" ]; then
   TAGS="$TAGS dynarmic"
   if [ ! -f "$DYN_VENDOR/lib/libdynarmic.a" ]; then
-    echo "[error] $DYN_VENDOR/lib/libdynarmic.a not found — run TARGET=$TARGET ENGINE=dynarmic ../third_party/build-engines.sh first"
+    echo "[error] $DYN_VENDOR/lib/libdynarmic.a not found — run TARGET=$TARGET ENGINE=dynarmic ../third_party/engines/build.sh first"
     exit 1
   fi
   DYN_LIBS="-ldynarmic"

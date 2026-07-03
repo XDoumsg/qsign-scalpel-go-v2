@@ -37,7 +37,7 @@ if ($Engine -eq "dynarmic") {
     $dynSrc    = if ($env:DYN_SRC)    { $env:DYN_SRC }    else { "C:/dynsrc" }
     $dynVendor = if ($env:DYN_VENDOR) { $env:DYN_VENDOR } else { "C:/dynvendor" }
     if (-not (Test-Path "$dynVendor/lib/libdynarmic.a")) {
-        throw "dynarmic libs not found in $dynVendor/lib — run ../third_party/build-engines.sh first (or set `$env:DYN_VENDOR)."
+        throw "dynarmic libs not found in $dynVendor/lib — run ../third_party/engines/build.sh first (or set `$env:DYN_VENDOR)."
     }
     $env:CGO_CFLAGS   = "$mcpu"
     $env:CGO_CXXFLAGS = "-I$dynSrc/src -std=c++20 $mcpu"

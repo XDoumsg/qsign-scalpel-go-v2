@@ -156,10 +156,10 @@ if [ "$WITH_UNICORN" = "1" ]; then
     if [ "$GOOS_VALUE" != "windows" ]; then
       UC_REQUIRED="include/unicorn:lib/libunicorn.a"
     fi
-    TARGET="$UC_BUILD_TARGET" ENGINE=unicorn VENDOR_DIR="$UC_VENDOR" REQUIRED="$UC_REQUIRED" "$ROOT/third_party/ensure-engine-vendor.sh"
+    MODE=ensure TARGET="$UC_BUILD_TARGET" ENGINE=unicorn VENDOR_DIR="$UC_VENDOR" REQUIRED="$UC_REQUIRED" "$ROOT/third_party/engines/build.sh"
   fi
   if [ ! -d "$UC_VENDOR/include/unicorn" ]; then
-    echo "[error] $UC_VENDOR/include/unicorn not found; run TARGET=$TARGET ENGINE=unicorn ./third_party/build-engines.sh first"
+    echo "[error] $UC_VENDOR/include/unicorn not found; run TARGET=$TARGET ENGINE=unicorn ./third_party/engines/build.sh first"
     exit 1
   fi
   TAGS="$ENGINE_TAGS"
@@ -167,7 +167,7 @@ if [ "$WITH_UNICORN" = "1" ]; then
   export CGO_CFLAGS_ALLOW='.*'
   if [ "$GOOS_VALUE" != "windows" ]; then
     if [ ! -f "$UC_VENDOR/lib/libunicorn.a" ]; then
-      echo "[error] $UC_VENDOR/lib/libunicorn.a not found; run TARGET=$TARGET ENGINE=unicorn ./third_party/build-engines.sh first"
+      echo "[error] $UC_VENDOR/lib/libunicorn.a not found; run TARGET=$TARGET ENGINE=unicorn ./third_party/engines/build.sh first"
       exit 1
     fi
     UC_SYSTEM_LIBS="-lm -lpthread"
@@ -182,10 +182,10 @@ fi
 if [ "$WITH_DYNARMIC" = "1" ]; then
   TAGS="${TAGS:+$TAGS }dynarmic"
   if [ "$DYN_VENDOR_CUSTOM" != "1" ]; then
-    TARGET="$DYN_BUILD_TARGET" ENGINE=dynarmic VENDOR_DIR="$DYN_VENDOR" REQUIRED="lib/libdynarmic.a" "$ROOT/third_party/ensure-engine-vendor.sh"
+    MODE=ensure TARGET="$DYN_BUILD_TARGET" ENGINE=dynarmic VENDOR_DIR="$DYN_VENDOR" REQUIRED="lib/libdynarmic.a" "$ROOT/third_party/engines/build.sh"
   fi
   if [ ! -f "$DYN_VENDOR/lib/libdynarmic.a" ]; then
-    echo "[error] $DYN_VENDOR/lib/libdynarmic.a not found; run TARGET=$TARGET ENGINE=dynarmic ./third_party/build-engines.sh first"
+    echo "[error] $DYN_VENDOR/lib/libdynarmic.a not found; run TARGET=$TARGET ENGINE=dynarmic ./third_party/engines/build.sh first"
     exit 1
   fi
   DYN_LIBS="-ldynarmic"

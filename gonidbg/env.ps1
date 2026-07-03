@@ -51,7 +51,7 @@ if ($wantUC -and -not (Test-Path "$uc/unicorn.dll")) {
     Write-Warning "unicorn not vendored at $uc — run .\build.ps1 once (it pip-installs unicorn)"
 }
 if ($wantDyn -and -not (Test-Path "$dynVendor/lib/libdynarmic.a")) {
-    Write-Warning "dynarmic not built at $dynVendor — run ..\third_party\build-engines.sh (via git-bash) first"
+    Write-Warning "dynarmic not built at $dynVendor — run ..\third_party\engines\build.sh (via git-bash) first"
 }
 
 $tags = if ($Engine -eq "both") { "unicorn dynarmic" } else { $Engine }

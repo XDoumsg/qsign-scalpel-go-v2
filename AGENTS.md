@@ -96,11 +96,11 @@ If a platform vendor directory is missing, build engines from the repo root:
 
 ```bash
 cd /Users/doumsg/dev/project/qsign-scalpel-go
-TARGET=linux-amd64 ENGINE=all ./third_party/build-engines.sh
-TARGET=linux-arm64 ENGINE=all ./third_party/build-engines.sh
-TARGET=android-arm64 ENGINE=all ./third_party/build-engines.sh
-TARGET=darwin-arm64 ENGINE=unicorn ./third_party/build-engines.sh
-TARGET=windows-amd64 ENGINE=dynarmic ./third_party/build-engines.sh
+TARGET=linux-amd64 ENGINE=all ./third_party/engines/build.sh
+TARGET=linux-arm64 ENGINE=all ./third_party/engines/build.sh
+TARGET=android-arm64 ENGINE=all ./third_party/engines/build.sh
+TARGET=darwin-arm64 ENGINE=unicorn ./third_party/engines/build.sh
+TARGET=windows-amd64 ENGINE=dynarmic ./third_party/engines/build.sh
 ```
 
 Android arm64 builds use the Android NDK toolchain. Set `ANDROID_NDK_HOME` or

@@ -81,7 +81,7 @@ dynarmic 是 ARM JIT(yuzu/citra/unidbg 同款),比 Unicorn 解释器快。它只
 一条命令(自动装 cmake/ninja、克隆 dynarmic、取 Boost 头、打 fmt/mcl 的 clang 兼容补丁、用 zig 编译,产物收集到 `C:/dynvendor`):
 
 ```bash
-TARGET=native ENGINE=dynarmic ../third_party/build-engines.sh
+TARGET=native ENGINE=dynarmic ../third_party/engines/build.sh
 # 关键环境变量:TARGET、ENGINE、JOBS、MCPU
 ```
 
@@ -114,5 +114,5 @@ go build -tags "unicorn dynarmic" -o bin/gonidbg.exe ./cmd/gonidbg
 ./bin/gonidbg.exe -engine dynarmic examples/native/native.so add 2 3   # 两引擎结果一致
 ```
 
-> Windows 上 `build.ps1 -Dynarmic` / 任意平台 `WITH_DYNARMIC=1 ./build.sh` 会自动带上 dynarmic 引擎(需先跑过 `../third_party/build-engines.sh`)。
+> Windows 上 `build.ps1 -Dynarmic` / 任意平台 `WITH_DYNARMIC=1 ./build.sh` 会自动带上 dynarmic 引擎(需先跑过 `../third_party/engines/build.sh`)。
 > dynarmic 库用 zig(clang + libc++)编译,cgo 链接也用 zig,C++ ABI 一致;最终链接需 `-lc++`(zig 自带 libc++)。

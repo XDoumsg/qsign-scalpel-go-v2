@@ -6,12 +6,12 @@
 #
 # Usage:
 #   ./build.sh                                  # unicorn engine -> ./bin
-#   WITH_DYNARMIC=1 ./build.sh                  # also link static dynarmic (run ../third_party/build-engines.sh first)
+#   WITH_DYNARMIC=1 ./build.sh                  # also link static dynarmic (run ../third_party/engines/build.sh first)
 #   WITH_DYNARMIC=1 WITH_SERVER=1 ./build.sh    # also build the dy-server -> ./bin/douyin
 #   OUT=dist ./build.sh                         # custom output dir
 #
 # For the Douyin sign server with the dynarmic engine, on the machine you'll run on:
-#   TARGET=native ENGINE=dynarmic ../third_party/build-engines.sh
+#   TARGET=native ENGINE=dynarmic ../third_party/engines/build.sh
 #   WITH_DYNARMIC=1 WITH_SERVER=1 ./build.sh    # -> ./bin/douyin (+ gonidbg CLI)
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -108,7 +108,7 @@ case "$(uname -s)" in
     if [ "$WITH_UNICORN" = "1" ]; then
       UC="$UC_VENDOR"
       if [ ! -f "$UC/unicorn.dll" ]; then
-        echo "[error] $UC/unicorn.dll not found — run TARGET=$TARGET ../third_party/build-engines.sh first"
+        echo "[error] $UC/unicorn.dll not found — run TARGET=$TARGET ../third_party/engines/build.sh first"
         exit 1
       fi
       export CGO_CFLAGS="-I$UC/include -fno-sanitize=undefined -fno-stack-protector $MFLAG"
@@ -129,7 +129,7 @@ case "$(uname -s)" in
           UCLIB=$(ls "$pkg"/lib/libunicorn.so* 2>/dev/null | head -1 || true)
         else
           echo "[warn] project-local unicorn vendor not found; relying on system libunicorn headers"
-          echo "       run TARGET=$TARGET ../third_party/build-engines.sh to build project-local engines"
+          echo "       run TARGET=$TARGET ../third_party/engines/build.sh to build project-local engines"
           export CGO_CFLAGS="$MFLAG"
         fi
       fi
@@ -139,7 +139,7 @@ esac
 export CGO_CFLAGS_ALLOW='.*'
 
 # Optional second engine: WITH_DYNARMIC=1 also links the statically-built
-# dynarmic JIT (run ../third_party/build-engines.sh first to vendor its .a libs).
+# dynarmic JIT (run ../third_party/engines/build.sh first to vendor its .a libs).
 TAGS=""
 if [ "$WITH_UNICORN" = "1" ]; then
   TAGS="unicorn"
@@ -147,7 +147,7 @@ fi
 if [ "${WITH_DYNARMIC:-0}" = "1" ]; then
   TAGS="${TAGS:+$TAGS }dynarmic"
   if [ ! -f "$DYN_VENDOR/lib/libdynarmic.a" ]; then
-    echo "[error] $DYN_VENDOR/lib/libdynarmic.a not found — run TARGET=$TARGET ../third_party/build-engines.sh first"
+    echo "[error] $DYN_VENDOR/lib/libdynarmic.a not found — run TARGET=$TARGET ../third_party/engines/build.sh first"
     echo "        (set DYN_VENDOR to where it was vendored)."
     exit 1
   fi
@@ -164,7 +164,7 @@ if [ "${WITH_DYNARMIC:-0}" = "1" ]; then
   fi
   echo "[build] dynarmic engine enabled (vendor: $DYN_VENDOR/lib)"
   echo "[build] NOTE: the linked libdynarmic.a must have been built at a compatible CPU"
-  echo "        level — ../third_party/build-engines.sh pins MCPU=$MCPU (rebuild it if you change MCPU)."
+  echo "        level — ../third_party/engines/build.sh pins MCPU=$MCPU (rebuild it if you change MCPU)."
 fi
 if [ -z "$TAGS" ]; then
   echo "[error] no engine selected; set WITH_UNICORN=1 and/or WITH_DYNARMIC=1"

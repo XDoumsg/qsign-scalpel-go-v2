@@ -33,7 +33,7 @@ fetched/built or loaded separately, not vendored in this repository:
   - Unicorn Engine  (GPLv2)       — optional CPU backend, loaded at runtime via
                                     dlopen (kept at a dynamic-library boundary).
   - dynarmic        (0BSD)        — optional CPU backend, fetched + statically
-                                    built by build-dynarmic.sh.
+                                    built by dynarmic.sh.
 
 --------------------------------------------------------------------------------
 Example library

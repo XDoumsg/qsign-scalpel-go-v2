@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build-dynarmic.sh — vendor + statically build dynarmic for the "dynarmic" CPU
+# dynarmic.sh — internal helper to vendor and statically build dynarmic
 # engine, then print the CGO_* env to build the Go server against it.
 #
 # dynarmic has no C API and is a CMake/C++20 project, so this:
@@ -15,7 +15,7 @@
 #   $DYN_VENDOR/include   dynarmic interface headers (for CGO_CXXFLAGS -I)
 #   $DYN_VENDOR/lib       libdynarmic.a + deps        (for CGO_LDFLAGS -L)
 #
-# Usage:  ./build-dynarmic.sh            # full vendor + build
+# Usage:  ./dynarmic.sh            # full vendor + build
 # Env:    DYN_SRC (clone dir), DYN_VENDOR (output), BOOST_VER, JOBS
 set -euo pipefail
 

@@ -9,14 +9,14 @@ build.ps1 — build gonidbg on Windows.
 
 用法:
   powershell -ExecutionPolicy Bypass -File .\build.ps1
-  powershell -ExecutionPolicy Bypass -File .\build.ps1 -Dynarmic   # 再静态链接 dynarmic 引擎(先跑 ..\third_party\build-engines.sh)
+  powershell -ExecutionPolicy Bypass -File .\build.ps1 -Dynarmic   # 再静态链接 dynarmic 引擎(先跑 ..\third_party\engines\build.sh)
   powershell -ExecutionPolicy Bypass -File .\build.ps1 -Linux      # 另外交叉编译 Linux 版
   powershell -ExecutionPolicy Bypass -File .\build.ps1 -OutDir dist
 #>
 param(
     [string]$OutDir = "bin",
     [switch]$Linux,
-    [switch]$Dynarmic   # also link the static dynarmic JIT engine (run ..\third_party\build-engines.sh first)
+    [switch]$Dynarmic   # also link the static dynarmic JIT engine (run ..\third_party\engines\build.sh first)
 )
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
@@ -54,7 +54,7 @@ $env:CGO_CFLAGS_ALLOW = ".*"
 $env:CGO_ENABLED      = "1"
 $env:GOOS = "windows"; $env:GOARCH = "amd64"
 
-# 可选第二引擎:-Dynarmic 也静态链接 dynarmic JIT(先跑 ..\third_party\build-engines.sh)
+# 可选第二引擎:-Dynarmic 也静态链接 dynarmic JIT(先跑 ..\third_party\engines\build.sh)
 $Tags = "unicorn"
 if ($Dynarmic) {
     $Tags = "unicorn dynarmic"

@@ -86,7 +86,7 @@ echo "  cp \"\$pkg\"/lib/libunicorn.so* .          # ship the lib next to the bi
 echo "  LD_LIBRARY_PATH=. ./douyin -so ./libmetasec_ml.so -port 13145 -pool 2"
 echo ""
 echo "  # --- dynarmic engine (faster JIT; heavier build) ---"
-echo "  TARGET=native ENGINE=dynarmic ../third_party/build-engines.sh"
+echo "  TARGET=native ENGINE=dynarmic ../third_party/engines/build.sh"
 echo "  export CC='zig cc' CXX='zig c++' CGO_ENABLED=1 CGO_CFLAGS_ALLOW='.*'"
 echo "  export CGO_CXXFLAGS=\"-I\${DYN_SRC:-/c/dynsrc}/src -std=c++20\""
 echo "  export CGO_LDFLAGS=\"-L\${DYN_VENDOR:-/c/dynvendor}/lib -ldynarmic -lmcl -lfmt -lZydis -lZycore -lc++\""

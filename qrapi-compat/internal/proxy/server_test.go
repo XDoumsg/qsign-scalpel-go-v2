@@ -391,6 +391,45 @@ func TestV2EncryptedServerAPICatchAllPassesThroughServerRoutes(t *testing.T) {
 	}
 }
 
+func TestV2EncryptedServerAPICatchAllDoesNotRequireAPIKey(t *testing.T) {
+	var gotPath, gotBody string
+	upstreamHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		body, _ := io.ReadAll(r.Body)
+		gotBody = string(body)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "success", "data": []string{"wtlogin.login"}})
+	})
+	server, err := NewServer(Config{
+		Upstream:        "http://127.0.0.1:8088",
+		UpstreamHandler: upstreamHandler,
+		APIKey:          "secret",
+		DefaultVersion:  "9.1.55",
+		Timeout:         time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, clientCodec := encryptedRequest(t, `{"uin":10086,"android_id":"xxx","guid":"xxx"}`)
+
+	req := httptest.NewRequest(http.MethodPost, "/v2/get_cmd_whitelist", strings.NewReader(string(body)))
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%x", resp.Code, resp.Body.Bytes())
+	}
+	if gotPath != "/get_cmd_whitelist" || gotBody != `{"uin":10086,"android_id":"xxx","guid":"xxx"}` {
+		t.Fatalf("embedded handler got path=%s body=%s", gotPath, gotBody)
+	}
+	plain := decryptResponse(t, clientCodec, resp.Body.Bytes())
+	var decoded serverResponse
+	if err := json.Unmarshal(plain, &decoded); err != nil {
+		t.Fatalf("plain=%s err=%v", plain, err)
+	}
+	if decoded.Code != 0 || decoded.Msg != "success" {
+		t.Fatalf("response = %+v", decoded)
+	}
+}
+
 func TestV2CatchAllRejectsPlainRequestWithoutXSuffix(t *testing.T) {
 	upstreamHit := false
 	upstreamHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

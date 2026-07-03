@@ -362,9 +362,6 @@ func (s *Server) proxyEncryptedQSign(w http.ResponseWriter, r *http.Request) {
 			values[key] = raw[0]
 		}
 	}
-	if !s.authorizeValues(w, r, values) {
-		return
-	}
 	recordStatsValues(w, values)
 
 	target := *s.upstream

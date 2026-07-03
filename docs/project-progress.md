@@ -30,8 +30,8 @@
 - Verified adding two warmed workers returns `{"code":0,"msg":"success","data":3}` and concurrent requests no longer trigger ECDH callbacks.
 - Added `qsign/internal/exchange/packet_handler.go` as a thin PacketHandler wrapper over the existing exchange client.
 - Added `qsign/internal/exchange/packet_handler_test.go` to cover connect/send/disconnect behavior and nil handling.
-- Vendored dynarmic into `/Users/doumsg/dynvendor` using `third_party/build-dynarmic.sh`.
-- Fixed the macOS-safe `sed -i` usage in `third_party/build-dynarmic.sh`.
+- Vendored dynarmic into `/Users/doumsg/dynvendor` using `third_party/engines/dynarmic.sh`.
+- Fixed the macOS-safe `sed -i` usage in `third_party/engines/dynarmic.sh`.
 - Added `qsign/cmd/kq-web` as a standalone HTTP entrypoint that accepts both bare routes and `/api/*` prefixed routes.
 - Kept the existing `qsign/cmd/qsign-server` entrypoint intact.
 - Removed one stale unused import in `gonidbg/emulator/hostfns.go` so the workspace compiles cleanly again.
@@ -58,7 +58,7 @@
 - Re-run the focused `qsign/internal/api` and `qsign/internal/session` tests from the module root and confirm the new caps and rotation behavior stay stable.
 
 ## Pending Follow-Ups
-- The dynarmic server build still needs the cgo env shown by `build-dynarmic.sh`.
+- The dynarmic server build still needs the cgo env shown by `dynarmic.sh`.
 - Full `go test ./...` still fails in the older `cmd/qsign-smoke` package because `cmd/qsign-smoke/main.go:1445-1447` references undefined `mode`.
 - Add explicit request examples for `/sign`, `/energy`, `/est`, `/xwdebug`, and `/bytedata` on the KQ-compatible web path.
 - `compare-baseline` still primarily targets the older 9.1.16 baseline; add or refresh a 9.1.55 baseline before treating value parity as complete.
