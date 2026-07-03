@@ -28,6 +28,8 @@ extern "C" int  goDynMemHook(uint64_t cbid, int type, uint64_t addr, int size, i
 namespace {
 
 constexpr uint64_t PAGE = 0x1000;
+constexpr size_t DEFAULT_CODE_CACHE_SIZE = 64 * 1024 * 1024;
+constexpr size_t MIN_CODE_CACHE_SIZE = 8 * 1024 * 1024;
 
 // Guest address space bits for the direct page table. The signer's layout tops
 // out at the TLS block (~0xD001_0000), so 32 bits covers everything; addresses
@@ -35,38 +37,53 @@ constexpr uint64_t PAGE = 0x1000;
 // Table size = 2^(PT_BITS-12) pointers = 1M * 8 = 8 MiB per engine.
 constexpr unsigned PT_BITS = 32;
 
-// Mem is the guest address space: a map of page-base -> 4 KiB host buffer, plus
-// a flat page table of those host pointers that dynarmic reads/writes DIRECTLY
-// from JIT'd code (no callback) — the difference between JIT speed and
-// interpreter speed. The unordered_map owns the buffers; ptbl mirrors them for
-// the fast path. Pages are created on map() and on any write; reads of unmapped
-// pages yield 0. Code fetches of an unmapped page return nullopt so dynarmic
-// raises a NoExecuteFault — that's how a return to the call sentinel stops a run.
+// Mem is the guest address space. The direct page table owns normal 32-bit
+// guest pages and lets dynarmic read/write them directly from JIT'd code; a small
+// fallback map covers rare addresses beyond PT_BITS. Pages are created on map()
+// and on any write; reads of unmapped pages yield 0. Code fetches of an unmapped
+// page return nullopt so dynarmic raises a NoExecuteFault — that's how a return
+// to the call sentinel stops a run.
 struct Mem {
-	std::unordered_map<uint64_t, uint8_t *> pages;
-	std::vector<std::pair<uint64_t, uint64_t>> mapped_ranges; // page-index half-open ranges
-	std::vector<void *> ptbl; // [va>>12] -> host page; consumed by config.page_table
+	static constexpr size_t PT_ENTRIES = size_t(1) << (PT_BITS - 12);
 
-	Mem() : ptbl(size_t(1) << (PT_BITS - 12), nullptr) {}
+	void **ptbl = nullptr; // [va>>12] -> host page; consumed by config.page_table
+	std::unordered_map<uint64_t, uint8_t *> far_pages;
+	std::vector<std::pair<uint64_t, uint64_t>> mapped_ranges; // page-index half-open ranges
+
+	Mem() : ptbl(static_cast<void **>(std::calloc(PT_ENTRIES, sizeof(void *)))) {}
 
 	~Mem() {
-		for (auto &kv : pages) std::free(kv.second);
+		if (ptbl) {
+			for (size_t i = 0; i < PT_ENTRIES; ++i) {
+				std::free(ptbl[i]);
+			}
+			std::free(ptbl);
+		}
+		for (auto &kv : far_pages) std::free(kv.second);
 	}
+
+	bool ok() const { return ptbl != nullptr; }
 
 	uint8_t *page(uint64_t va, bool create) {
 		uint64_t pg = va >> 12;
-		auto it = pages.find(pg);
-		if (it != pages.end()) return it->second;
+		if (pg < PT_ENTRIES) {
+			if (ptbl[pg]) return static_cast<uint8_t *>(ptbl[pg]);
+			if (!create) return nullptr;
+			uint8_t *buf = static_cast<uint8_t *>(std::calloc(1, PAGE));
+			ptbl[pg] = buf;
+			return buf;
+		}
+		auto it = far_pages.find(pg);
+		if (it != far_pages.end()) return it->second;
 		if (!create) return nullptr;
 		uint8_t *buf = static_cast<uint8_t *>(std::calloc(1, PAGE));
-		pages[pg] = buf;
-		if (pg < ptbl.size()) ptbl[pg] = buf; // expose to the JIT fast path
+		far_pages[pg] = buf;
 		return buf;
 	}
 
 	uint8_t *fast_page(uint64_t va) {
 		uint64_t pg = va >> 12;
-		if (pg >= ptbl.size()) return nullptr;
+		if (pg >= PT_ENTRIES || !ptbl) return nullptr;
 		return static_cast<uint8_t *>(ptbl[pg]);
 	}
 
@@ -82,11 +99,15 @@ struct Mem {
 		unmap_range(a >> 12, end >> 12);
 		for (uint64_t p = a; p < end; p += PAGE) {
 			uint64_t pg = p >> 12;
-			if (pg < ptbl.size()) ptbl[pg] = nullptr; // drop from the fast path first
-			auto it = pages.find(pg);
-			if (it != pages.end()) {
+			if (pg < PT_ENTRIES) {
+				std::free(ptbl[pg]);
+				ptbl[pg] = nullptr;
+				continue;
+			}
+			auto it = far_pages.find(pg);
+			if (it != far_pages.end()) {
 				std::free(it->second);
-				pages.erase(it);
+				far_pages.erase(it);
 			}
 		}
 	}
@@ -245,6 +266,16 @@ struct Engine {
 	bool fault = false;               // unexpected NoExecuteFault (bad jump)
 };
 
+size_t code_cache_size() {
+	const char *raw = std::getenv("GONIDBG_DYNARMIC_CODE_CACHE_MB");
+	if (!raw || !*raw) return DEFAULT_CODE_CACHE_SIZE;
+	char *end = nullptr;
+	unsigned long long mb = std::strtoull(raw, &end, 10);
+	if (end == raw || mb == 0) return DEFAULT_CODE_CACHE_SIZE;
+	size_t bytes = static_cast<size_t>(mb) * 1024 * 1024;
+	return std::max(bytes, MIN_CODE_CACHE_SIZE);
+}
+
 // ---- Callbacks -> Engine memory / Go --------------------------------------
 std::optional<std::uint32_t> Callbacks::MemoryReadCode(A64::VAddr vaddr) {
 	// Treat the call's `until` address as a no-execute trap so a return to it
@@ -322,12 +353,13 @@ A64::Jit *make_jit(Engine *e) {
 	// loads/stores (no callback) — this is what makes dynarmic fast. Callbacks
 	// remain the fallback for unmapped pages and accesses that straddle a page
 	// boundary (our pages aren't contiguous in host memory).
-	e->config.page_table = e->mem.ptbl.data();
+	e->config.page_table = e->mem.ptbl;
 	e->config.page_table_address_space_bits = PT_BITS;
 	e->config.silently_mirror_page_table = false; // out-of-range addr -> callback (correct)
 	e->config.absolute_offset_page_table = false; // host = ptbl[addr>>12] + (addr & 0xFFF)
 	e->config.detect_misaligned_access_via_page_table = 8 | 16 | 32 | 64 | 128;
 	e->config.only_detect_misalignment_via_page_table_on_page_boundary = true;
+	e->config.code_cache_size = code_cache_size();
 	return new A64::Jit(e->config);
 }
 
@@ -339,6 +371,10 @@ extern "C" {
 dyn_engine *dyn_new(void) {
 	Engine *e = new (std::nothrow) Engine();
 	if (!e) return nullptr;
+	if (!e->mem.ok()) {
+		delete e;
+		return nullptr;
+	}
 	e->jit = make_jit(e);
 	if (!e->jit) {
 		delete e;
