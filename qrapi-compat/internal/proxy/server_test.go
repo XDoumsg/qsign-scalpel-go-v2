@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -265,7 +266,7 @@ func TestCustomEnergySupportsExplicitQsignVersion(t *testing.T) {
 	}
 }
 
-func TestV2CustomEnergyReturnsServerResponse(t *testing.T) {
+func TestV2PlainCustomEnergyxReturnsServerResponse(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.URL.Query().Get("version"); got != "9.3.15" {
 			t.Fatalf("upstream qsign version = %q", got)
@@ -275,7 +276,7 @@ func TestV2CustomEnergyReturnsServerResponse(t *testing.T) {
 	defer upstream.Close()
 	server := newTestServer(t, upstream.URL)
 
-	req := httptest.NewRequest(http.MethodGet, "/v2/custom_energy?uin=10086&version=6.0.0.2498&qsign_version=9.3.15&data=810_9&salt=0a0b", nil)
+	req := httptest.NewRequest(http.MethodGet, "/v2/custom_energyx?uin=10086&version=6.0.0.2498&qsign_version=9.3.15&data=810_9&salt=0a0b", nil)
 	resp := httptest.NewRecorder()
 	server.Handler().ServeHTTP(resp, req)
 	if resp.Code != http.StatusOK {
@@ -290,7 +291,34 @@ func TestV2CustomEnergyReturnsServerResponse(t *testing.T) {
 	}
 }
 
-func TestV2ServerAPICatchAllPassesThroughServerRoutes(t *testing.T) {
+func TestV2EncryptedCustomEnergyRoundTrip(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("version"); got != "9.3.15" {
+			t.Fatalf("upstream qsign version = %q", got)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "success", "data": "cafe"})
+	}))
+	defer upstream.Close()
+	server := newTestServer(t, upstream.URL)
+	body, clientCodec := encryptedRequest(t, `{"uin":10086,"version":"6.0.0.2498","qsign_version":"9.3.15","data":"810_9","salt":"0a0b"}`)
+
+	req := httptest.NewRequest(http.MethodPost, "/v2/custom_energy", strings.NewReader(string(body)))
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%x", resp.Code, resp.Body.Bytes())
+	}
+	plain := decryptResponse(t, clientCodec, resp.Body.Bytes())
+	var decoded compat.LegacyResponse
+	if err := json.Unmarshal(plain, &decoded); err != nil {
+		t.Fatalf("plain=%s err=%v", plain, err)
+	}
+	if decoded.Code != compat.CodeSuccess || decoded.Data != "cafe" {
+		t.Fatalf("response = %+v", decoded)
+	}
+}
+
+func TestV2PlainServerAPICatchAllPassesThroughServerRoutesWithXSuffix(t *testing.T) {
 	var gotPath, gotQuery string
 	upstreamHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
@@ -307,7 +335,7 @@ func TestV2ServerAPICatchAllPassesThroughServerRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/v2/est?uin=10086&version=9.3.15", nil)
+	req := httptest.NewRequest(http.MethodGet, "/v2/estx?uin=10086&version=9.3.15", nil)
 	resp := httptest.NewRecorder()
 	server.Handler().ServeHTTP(resp, req)
 	if resp.Code != http.StatusOK {
@@ -322,6 +350,70 @@ func TestV2ServerAPICatchAllPassesThroughServerRoutes(t *testing.T) {
 	}
 	if decoded.Code != 0 || decoded.Msg != "success" || decoded.Data != "est" {
 		t.Fatalf("response = %+v", decoded)
+	}
+}
+
+func TestV2EncryptedServerAPICatchAllPassesThroughServerRoutes(t *testing.T) {
+	var gotPath, gotBody string
+	upstreamHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		body, _ := io.ReadAll(r.Body)
+		gotBody = string(body)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "success", "data": "est"})
+	})
+	server, err := NewServer(Config{
+		Upstream:        "http://127.0.0.1:8088",
+		UpstreamHandler: upstreamHandler,
+		DefaultVersion:  "9.1.55",
+		Timeout:         time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, clientCodec := encryptedRequest(t, `{"uin":10086,"version":"9.3.15"}`)
+
+	req := httptest.NewRequest(http.MethodPost, "/v2/est", strings.NewReader(string(body)))
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%x", resp.Code, resp.Body.Bytes())
+	}
+	if gotPath != "/est" || gotBody != `{"uin":10086,"version":"9.3.15"}` {
+		t.Fatalf("embedded handler got path=%s body=%s", gotPath, gotBody)
+	}
+	plain := decryptResponse(t, clientCodec, resp.Body.Bytes())
+	var decoded serverResponse
+	if err := json.Unmarshal(plain, &decoded); err != nil {
+		t.Fatalf("plain=%s err=%v", plain, err)
+	}
+	if decoded.Code != 0 || decoded.Msg != "success" || decoded.Data != "est" {
+		t.Fatalf("response = %+v", decoded)
+	}
+}
+
+func TestV2CatchAllRejectsPlainRequestWithoutXSuffix(t *testing.T) {
+	upstreamHit := false
+	upstreamHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHit = true
+	})
+	server, err := NewServer(Config{
+		Upstream:        "http://127.0.0.1:8088",
+		UpstreamHandler: upstreamHandler,
+		DefaultVersion:  "9.1.55",
+		Timeout:         time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/v2/get_cmd_whitelist?uin=10086&android_id=xxx&guid=xxx", nil)
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if upstreamHit {
+		t.Fatal("upstream should not be called for plain /v2/get_cmd_whitelist")
 	}
 }
 
@@ -352,10 +444,10 @@ func TestV2ServerAPIRootPassesThroughIndex(t *testing.T) {
 	}
 }
 
-func TestV2HealthUsesServerResponseShape(t *testing.T) {
+func TestV2HealthxUsesServerResponseShape(t *testing.T) {
 	server := newTestServer(t, "http://127.0.0.1:8088")
 
-	req := httptest.NewRequest(http.MethodGet, "/v2/health", nil)
+	req := httptest.NewRequest(http.MethodGet, "/v2/healthx", nil)
 	resp := httptest.NewRecorder()
 	server.Handler().ServeHTTP(resp, req)
 	if resp.Code != http.StatusOK {
@@ -364,6 +456,26 @@ func TestV2HealthUsesServerResponseShape(t *testing.T) {
 	var decoded serverResponse
 	if err := json.Unmarshal(resp.Body.Bytes(), &decoded); err != nil {
 		t.Fatal(err)
+	}
+	if decoded.Code != 0 || decoded.Msg != "ok" || decoded.Data != nil {
+		t.Fatalf("response = %+v", decoded)
+	}
+}
+
+func TestV2EncryptedHealthRoundTrip(t *testing.T) {
+	server := newTestServer(t, "http://127.0.0.1:8088")
+	body, clientCodec := encryptedRequest(t, `{}`)
+
+	req := httptest.NewRequest(http.MethodPost, "/v2/health", strings.NewReader(string(body)))
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%x", resp.Code, resp.Body.Bytes())
+	}
+	plain := decryptResponse(t, clientCodec, resp.Body.Bytes())
+	var decoded serverResponse
+	if err := json.Unmarshal(plain, &decoded); err != nil {
+		t.Fatalf("plain=%s err=%v", plain, err)
 	}
 	if decoded.Code != 0 || decoded.Msg != "ok" || decoded.Data != nil {
 		t.Fatalf("response = %+v", decoded)

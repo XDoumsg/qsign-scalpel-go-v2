@@ -171,17 +171,20 @@ func (s *Server) registerVersionedRoutes(mux *http.ServeMux, prefix string, vers
 	mux.HandleFunc(prefix+"/signx", s.handlePlainSign(version))
 	mux.HandleFunc(prefix+"/energy", s.handleEncryptedEnergy(version))
 	mux.HandleFunc(prefix+"/energyx", s.handlePlainEnergy(version))
-	mux.HandleFunc(prefix+"/custom_energy", s.handleCustomEnergy(version))
-	mux.HandleFunc(prefix+"/health", func(w http.ResponseWriter, _ *http.Request) {
-		if version == apiV2 {
-			writeServerJSON(w, http.StatusOK, serverResponse{Code: 0, Msg: "ok"})
-			return
-		}
-		writeLegacyJSON(w, http.StatusOK, compat.Success(map[string]any{"status": "ok", "api_version": int(version)}))
-	})
 	if version == apiV2 {
+		mux.HandleFunc(prefix+"/custom_energy", s.handleEncryptedCustomEnergy(version))
+		mux.HandleFunc(prefix+"/custom_energyx", s.handleCustomEnergy(version))
+		mux.HandleFunc(prefix+"/health", s.handleEncryptedHealth())
+		mux.HandleFunc(prefix+"/healthx", func(w http.ResponseWriter, _ *http.Request) {
+			writeServerJSON(w, http.StatusOK, serverResponse{Code: 0, Msg: "ok"})
+		})
 		mux.HandleFunc(prefix, s.v2ServerAPIHandler(prefix))
 		mux.HandleFunc(prefix+"/", s.v2ServerAPIHandler(prefix))
+	} else {
+		mux.HandleFunc(prefix+"/custom_energy", s.handleCustomEnergy(version))
+		mux.HandleFunc(prefix+"/health", func(w http.ResponseWriter, _ *http.Request) {
+			writeLegacyJSON(w, http.StatusOK, compat.Success(map[string]any{"status": "ok", "api_version": int(version)}))
+		})
 	}
 }
 
@@ -224,6 +227,22 @@ func (s *Server) authorizeQSignPrefix(w http.ResponseWriter, r *http.Request) (*
 	return r2, false
 }
 
+func (s *Server) authorizeValues(w http.ResponseWriter, r *http.Request, values map[string]string) bool {
+	expected := strings.TrimSpace(s.apiKey)
+	if expected == "" {
+		return true
+	}
+	got := firstNonEmpty(values["key"], values["apiKey"], values["api_key"], r.Header.Get("X-API-Key"), r.Header.Get("X-QSign-Key"), r.Header.Get("Authorization"))
+	if strings.HasPrefix(strings.ToLower(got), "bearer ") {
+		got = strings.TrimSpace(got[7:])
+	}
+	if subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1 {
+		return true
+	}
+	writeLegacyJSON(w, http.StatusForbidden, compat.Failure(compat.CodeForbidden, "Wrong API key."))
+	return false
+}
+
 func stripQSignPrefix(path, prefix string) string {
 	stripped := strings.TrimPrefix(path, prefix)
 	if stripped == "" {
@@ -245,15 +264,40 @@ func copyRequestURL(u *url.URL) *url.URL {
 
 func (s *Server) v2ServerAPIHandler(prefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var ok bool
-		r, ok = s.authorizeQSignPrefix(w, r)
-		if !ok {
-			return
-		}
 		r2 := new(http.Request)
 		*r2 = *r
 		r2.URL = copyRequestURL(r.URL)
 		r2.URL.Path = stripQSignPrefix(r.URL.Path, prefix)
+		if r2.URL.Path == "/" {
+			var ok bool
+			r2, ok = s.authorizeQSignPrefix(w, r2)
+			if !ok {
+				return
+			}
+			if s.upstreamHandler != nil {
+				s.upstreamHandler.ServeHTTP(w, r2)
+				return
+			}
+			s.proxyQSign(w, r2)
+			return
+		}
+		if strings.HasSuffix(r2.URL.Path, "x") {
+			r2.URL.Path = strings.TrimSuffix(r2.URL.Path, "x")
+			if r.URL.RawPath != "" {
+				r2.URL.RawPath = strings.TrimSuffix(stripQSignPrefix(r.URL.RawPath, prefix), "x")
+			}
+			var ok bool
+			r2, ok = s.authorizeQSignPrefix(w, r2)
+			if !ok {
+				return
+			}
+			if s.upstreamHandler != nil {
+				s.upstreamHandler.ServeHTTP(w, r2)
+				return
+			}
+			s.proxyQSign(w, r2)
+			return
+		}
 		if r2.URL.Path == "/signx" {
 			r2.URL.Path = "/sign"
 		}
@@ -263,11 +307,7 @@ func (s *Server) v2ServerAPIHandler(prefix string) http.HandlerFunc {
 		if r.URL.RawPath != "" {
 			r2.URL.RawPath = stripQSignPrefix(r.URL.RawPath, prefix)
 		}
-		if s.upstreamHandler != nil {
-			s.upstreamHandler.ServeHTTP(w, r2)
-			return
-		}
-		s.proxyQSign(w, r2)
+		s.proxyEncryptedQSign(w, r2)
 	}
 }
 
@@ -295,6 +335,55 @@ func (s *Server) proxyQSign(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
+}
+
+func (s *Server) proxyEncryptedQSign(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeLegacyJSON(w, http.StatusMethodNotAllowed, compat.Failure(compat.CodeBadRequest, "method not allowed"))
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeLegacyJSON(w, http.StatusBadRequest, compat.Failure(compat.CodeBadRequest, err.Error()))
+		return
+	}
+	plain, envelope, err := s.codec.DecryptEnvelope(body)
+	if err != nil {
+		writeLegacyJSON(w, http.StatusBadRequest, compat.Failure(compat.CodeBadRequest, err.Error()))
+		return
+	}
+	logPlainRequest(r.URL.Path, plain, nil)
+	values, err := compat.ValuesFromJSON(plain)
+	if err != nil {
+		values = map[string]string{}
+	}
+	for key, raw := range r.URL.Query() {
+		if len(raw) > 0 {
+			values[key] = raw[0]
+		}
+	}
+	if !s.authorizeValues(w, r, values) {
+		return
+	}
+	recordStatsValues(w, values)
+
+	target := *s.upstream
+	target.Path = strings.TrimRight(target.Path, "/") + r.URL.Path
+	target.RawPath = ""
+	target.RawQuery = r.URL.RawQuery
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.String(), bytes.NewReader(plain))
+	if err != nil {
+		writeLegacyJSON(w, http.StatusBadGateway, compat.Failure(compat.CodeServerError, err.Error()))
+		return
+	}
+	req.Header = r.Header.Clone()
+	req.Header.Set("Content-Type", "application/json")
+	status, responseBody, err := s.doUpstream(req)
+	if err != nil {
+		writeLegacyJSON(w, http.StatusBadGateway, compat.Failure(compat.CodeServerError, err.Error()))
+		return
+	}
+	s.writeEncryptedRaw(w, envelope, responseBody, status)
 }
 
 func (s *Server) handleEncryptedSign(version apiVersion) http.HandlerFunc {
@@ -361,6 +450,26 @@ func (s *Server) handleEncryptedEnergy(version apiVersion) http.HandlerFunc {
 	}
 }
 
+func (s *Server) handleEncryptedCustomEnergy(version apiVersion) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeLegacyJSON(w, http.StatusMethodNotAllowed, compat.Failure(compat.CodeBadRequest, "method not allowed"))
+			return
+		}
+		values, envelope, ok := s.encryptedValues(w, r)
+		if !ok {
+			return
+		}
+		defer func() { recordStatsValues(w, values) }()
+		data, err := s.customEnergy(r.Context(), r, values, version)
+		if err != nil {
+			s.writeEncrypted(w, envelope, failureFromError(err))
+			return
+		}
+		s.writeEncrypted(w, envelope, compat.Success(data))
+	}
+}
+
 func (s *Server) handlePlainEnergy(version apiVersion) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		values, err := compat.ReadPlainValues(r)
@@ -376,6 +485,20 @@ func (s *Server) handlePlainEnergy(version apiVersion) http.HandlerFunc {
 			return
 		}
 		s.writePlainSuccess(w, version, data)
+	}
+}
+
+func (s *Server) handleEncryptedHealth() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeLegacyJSON(w, http.StatusMethodNotAllowed, compat.Failure(compat.CodeBadRequest, "method not allowed"))
+			return
+		}
+		_, envelope, ok := s.encryptedValues(w, r)
+		if !ok {
+			return
+		}
+		s.writeEncryptedRaw(w, envelope, []byte(`{"code":0,"msg":"ok"}`), http.StatusOK)
 	}
 }
 
@@ -750,6 +873,23 @@ func (s *Server) writeEncrypted(w http.ResponseWriter, envelope *qcrypto.Encrypt
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (s *Server) writeEncryptedRaw(w http.ResponseWriter, envelope *qcrypto.EncryptedEnvelope, body []byte, status int) {
+	var decoded struct {
+		Code int `json:"code"`
+	}
+	if err := json.Unmarshal(body, &decoded); err == nil {
+		recordBusinessCode(w, decoded.Code)
+	}
+	data, err := s.codec.EncryptForEnvelope(envelope, body)
+	if err != nil {
+		writeLegacyJSON(w, http.StatusInternalServerError, compat.Failure(compat.CodeServerError, err.Error()))
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.WriteHeader(status)
 	_, _ = w.Write(data)
 }
 

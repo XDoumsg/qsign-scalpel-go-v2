@@ -22,7 +22,9 @@ import "C"
 
 import (
 	"fmt"
+	"maps"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -31,9 +33,9 @@ func init() { Register("dynarmic", newDynarmicBackend) }
 // callback registry, independent of the unicorn backend's (which is gated behind
 // a different build tag) so either engine can be built alone or together.
 var (
-	dynMu  sync.Mutex
-	dynSeq uint64
-	dynReg = map[uint64]*dynHookReg{}
+	dynMu          sync.Mutex
+	dynSeq         uint64
+	dynRegSnapshot atomic.Value // map[uint64]*dynHookReg
 )
 
 type dynHookReg struct {
@@ -46,14 +48,26 @@ func dynRegister(h *dynHookReg) uint64 {
 	dynMu.Lock()
 	defer dynMu.Unlock()
 	dynSeq++
-	dynReg[dynSeq] = h
+	next := maps.Clone(dynRegistry())
+	next[dynSeq] = h
+	dynRegSnapshot.Store(next)
 	return dynSeq
 }
-func dynUnregister(id uint64) { dynMu.Lock(); delete(dynReg, id); dynMu.Unlock() }
-func dynLookup(id uint64) *dynHookReg {
+func dynUnregister(id uint64) {
 	dynMu.Lock()
 	defer dynMu.Unlock()
-	return dynReg[id]
+	next := maps.Clone(dynRegistry())
+	delete(next, id)
+	dynRegSnapshot.Store(next)
+}
+func dynRegistry() map[uint64]*dynHookReg {
+	if v := dynRegSnapshot.Load(); v != nil {
+		return v.(map[uint64]*dynHookReg)
+	}
+	return map[uint64]*dynHookReg{}
+}
+func dynLookup(id uint64) *dynHookReg {
+	return dynRegistry()[id]
 }
 
 //export goDynIntrHook

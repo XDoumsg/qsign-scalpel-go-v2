@@ -64,6 +64,12 @@ struct Mem {
 		return buf;
 	}
 
+	uint8_t *fast_page(uint64_t va) {
+		uint64_t pg = va >> 12;
+		if (pg >= ptbl.size()) return nullptr;
+		return static_cast<uint8_t *>(ptbl[pg]);
+	}
+
 	void map(uint64_t addr, uint64_t size) {
 		uint64_t a = addr & ~(PAGE - 1);
 		uint64_t end = (addr + size + PAGE - 1) & ~(PAGE - 1);
@@ -137,7 +143,7 @@ struct Mem {
 		uint8_t *d = static_cast<uint8_t *>(dst);
 		for (uint64_t i = 0; i < n;) {
 			uint64_t va = addr + i;
-			uint8_t *pg = page(va, false);
+			uint8_t *pg = fast_page(va);
 			uint64_t off = va & (PAGE - 1);
 			uint64_t chunk = PAGE - off;
 			if (chunk > n - i) chunk = n - i;
@@ -151,7 +157,8 @@ struct Mem {
 		const uint8_t *s = static_cast<const uint8_t *>(src);
 		for (uint64_t i = 0; i < n;) {
 			uint64_t va = addr + i;
-			uint8_t *pg = page(va, true); // writes create pages (heap/brk growth)
+			uint8_t *pg = fast_page(va);
+			if (!pg) pg = page(va, true); // writes create pages (heap/brk growth)
 			uint64_t off = va & (PAGE - 1);
 			uint64_t chunk = PAGE - off;
 			if (chunk > n - i) chunk = n - i;
@@ -162,12 +169,25 @@ struct Mem {
 
 	template <typename T>
 	T readT(uint64_t va) {
+		if ((va & (PAGE - 1)) <= PAGE - sizeof(T)) {
+			if (uint8_t *pg = fast_page(va)) {
+				T v;
+				std::memcpy(&v, pg + (va & (PAGE - 1)), sizeof(T));
+				return v;
+			}
+		}
 		T v{};
 		read(va, &v, sizeof(T));
 		return v;
 	}
 	template <typename T>
 	void writeT(uint64_t va, T v) {
+		if ((va & (PAGE - 1)) <= PAGE - sizeof(T)) {
+			if (uint8_t *pg = fast_page(va)) {
+				std::memcpy(pg + (va & (PAGE - 1)), &v, sizeof(T));
+				return;
+			}
+		}
 		write(va, &v, sizeof(T));
 	}
 };
@@ -230,7 +250,13 @@ std::optional<std::uint32_t> Callbacks::MemoryReadCode(A64::VAddr vaddr) {
 	// Treat the call's `until` address as a no-execute trap so a return to it
 	// stops the run cleanly — works whether or not that page is mapped (unicorn's
 	// emu_start(begin, until) has this built in; dynarmic does not).
-	if (vaddr == e->until || !e->mem.mapped(vaddr)) return std::nullopt;
+	if (vaddr == e->until) return std::nullopt;
+	if (uint8_t *pg = e->mem.fast_page(vaddr); pg && ((vaddr & (PAGE - 1)) <= PAGE - sizeof(std::uint32_t))) {
+		std::uint32_t v;
+		std::memcpy(&v, pg + (vaddr & (PAGE - 1)), sizeof(v));
+		return v;
+	}
+	if (!e->mem.mapped(vaddr)) return std::nullopt;
 	return e->mem.readT<std::uint32_t>(vaddr);
 }
 
@@ -399,9 +425,22 @@ int dyn_mem_read(dyn_engine *h, uint64_t addr, void *p, uint64_t n) {
 }
 int dyn_mem_copy(dyn_engine *h, uint64_t dst, uint64_t src, uint64_t n) {
 	Engine *e = reinterpret_cast<Engine *>(h);
-	std::vector<std::uint8_t> tmp(static_cast<size_t>(n));
-	e->mem.read(src, tmp.data(), n);
-	e->mem.write(dst, tmp.data(), n);
+	if (n == 0 || dst == src) return DYN_OK;
+	const bool overlap = dst < src + n && src < dst + n;
+	if (overlap) {
+		std::vector<std::uint8_t> tmp(static_cast<size_t>(n));
+		e->mem.read(src, tmp.data(), n);
+		e->mem.write(dst, tmp.data(), n);
+		return DYN_OK;
+	}
+	std::uint8_t tmp[PAGE];
+	for (uint64_t copied = 0; copied < n;) {
+		uint64_t chunk = n - copied;
+		if (chunk > PAGE) chunk = PAGE;
+		e->mem.read(src + copied, tmp, chunk);
+		e->mem.write(dst + copied, tmp, chunk);
+		copied += chunk;
+	}
 	return DYN_OK;
 }
 
