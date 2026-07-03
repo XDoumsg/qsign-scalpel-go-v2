@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -14,6 +15,8 @@ import (
 
 	"qsign/internal/env"
 )
+
+type clientIPContextKey struct{}
 
 func (s *Server) fetchSession(w http.ResponseWriter, ctx context.Context, values map[string]string) (Session, env.Data, bool) {
 	if s.FetchSession == nil {
@@ -29,6 +32,7 @@ func (s *Server) fetchSession(w http.ResponseWriter, ctx context.Context, values
 		AndroidID: firstNonEmpty(values["android_id"], values["androidId"]),
 		GUID:      strings.ToLower(firstNonEmpty(values["guid"])),
 		Qimei36:   strings.ToLower(firstNonEmpty(values["qimei36"])),
+		ClientIP:  clientIPFromContext(ctx),
 	}
 	version := s.effectiveVersion(values)
 	sess, err := s.FetchSession(ctx, input, version)
@@ -53,7 +57,51 @@ func (s *Server) context(r *http.Request, values ...map[string]string) (context.
 	if timeout <= 0 {
 		timeout = defaultTimeoutSeconds
 	}
-	return context.WithTimeout(r.Context(), timeSeconds(timeout))
+	ctx := context.WithValue(r.Context(), clientIPContextKey{}, s.clientIP(r))
+	return context.WithTimeout(ctx, timeSeconds(timeout))
+}
+
+func clientIPFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	value, _ := ctx.Value(clientIPContextKey{}).(string)
+	return value
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if s != nil && s.Config != nil && s.Config.Server.TrustNginxIP {
+		forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
+		if forwarded != "" {
+			for _, part := range strings.Split(forwarded, ",") {
+				if ip := normalizeIP(part); ip != "" {
+					return ip
+				}
+			}
+		}
+		if ip := normalizeIP(r.Header.Get("X-Real-IP")); ip != "" {
+			return ip
+		}
+	}
+	return normalizeIP(r.RemoteAddr)
+}
+
+func normalizeIP(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		raw = host
+	}
+	raw = strings.Trim(raw, "[]")
+	if parsed := net.ParseIP(raw); parsed != nil {
+		return parsed.String()
+	}
+	return raw
 }
 
 func timeoutValue(values map[string]string) (int, bool) {

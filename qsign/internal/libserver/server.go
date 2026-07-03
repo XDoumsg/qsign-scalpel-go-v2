@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	proxyproto "github.com/pires/go-proxyproto"
 	"qsign/internal/api"
 	"qsign/internal/config"
 	"qsign/internal/env"
@@ -94,6 +95,14 @@ func Start(opts Options) (*Instance, error) {
 		_ = manager.Close()
 		return nil, fmt.Errorf("listen %s: %w", addr, err)
 	}
+	serveListener := ln
+	if cfg.Server.ProxyProtocol {
+		serveListener = &proxyproto.Listener{
+			Listener:          ln,
+			ReadHeaderTimeout: 2 * time.Second,
+		}
+	}
+	fmt.Printf("[qsign] server proxy_protocol=%t trust_nginx_ip=%t\n", cfg.Server.ProxyProtocol, cfg.Server.TrustNginxIP)
 
 	inst := &Instance{
 		server:  &http.Server{Handler: handler},
@@ -103,7 +112,7 @@ func Start(opts Options) (*Instance, error) {
 		addr:    ln.Addr().String(),
 	}
 	go func() {
-		err := inst.server.Serve(ln)
+		err := inst.server.Serve(serveListener)
 		if err == http.ErrServerClosed {
 			err = nil
 		}

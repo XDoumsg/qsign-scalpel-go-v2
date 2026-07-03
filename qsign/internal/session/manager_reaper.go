@@ -155,6 +155,7 @@ func (m *Manager) sessionKey(envData env.Data, protocol config.Protocol) key {
 	k := key{Version: protocol.Version}
 	if m != nil && m.cfg != nil && m.cfg.ShareToken {
 		if envData.UIN == 0 {
+			k.ClientIP = envData.ClientIP
 			return k
 		}
 		k.UIN = envData.UIN
@@ -163,5 +164,8 @@ func (m *Manager) sessionKey(envData env.Data, protocol config.Protocol) key {
 	k.UIN = envData.UIN
 	k.AndroidID = envData.AndroidID
 	k.GUID = envData.GUID
+	if envData.UIN == 0 {
+		k.ClientIP = envData.ClientIP
+	}
 	return k
 }

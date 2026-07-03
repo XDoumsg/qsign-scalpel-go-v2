@@ -95,6 +95,15 @@ func (m *Manager) Fetch(ctx context.Context, envData env.Data, version string) (
 	if version == "" {
 		version = m.cfg.InitVersion
 	}
+	if envData.UIN == 0 {
+		if !m.cfg.AutoRegister {
+			return nil, ErrSessionNotFound
+		}
+		if envData.AndroidID == "" || envData.GUID == "" {
+			return nil, ErrMissingKey
+		}
+		return m.Get(ctx, envData, version)
+	}
 
 	m.mu.Lock()
 	registered, ok := m.envByUIN[envData.UIN]
@@ -116,6 +125,9 @@ func (m *Manager) Fetch(ctx context.Context, envData env.Data, version string) (
 	}
 	if envData.Qimei36 != "" {
 		registered.Qimei36 = envData.Qimei36
+	}
+	if envData.ClientIP != "" {
+		registered.ClientIP = envData.ClientIP
 	}
 	m.mu.Lock()
 	m.envByUIN[envData.UIN] = registered
@@ -396,6 +408,9 @@ func (m *Manager) Status() Status {
 		if a.AndroidID != b.AndroidID {
 			return a.AndroidID < b.AndroidID
 		}
+		if a.ClientIP != b.ClientIP {
+			return a.ClientIP < b.ClientIP
+		}
 		return a.GUID < b.GUID
 	})
 	for _, k := range keys {
@@ -404,6 +419,7 @@ func (m *Manager) Status() Status {
 			UIN:       k.UIN,
 			AndroidID: k.AndroidID,
 			GUID:      k.GUID,
+			ClientIP:  k.ClientIP,
 			Version:   k.Version,
 			Count:     len(entries),
 			Replacing: m.replacing[k] != nil,
@@ -491,6 +507,9 @@ func (m *Manager) Status() Status {
 		}
 		if st.Pools[i].AndroidID != st.Pools[j].AndroidID {
 			return st.Pools[i].AndroidID < st.Pools[j].AndroidID
+		}
+		if st.Pools[i].ClientIP != st.Pools[j].ClientIP {
+			return st.Pools[i].ClientIP < st.Pools[j].ClientIP
 		}
 		return st.Pools[i].GUID < st.Pools[j].GUID
 	})

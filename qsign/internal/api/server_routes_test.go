@@ -58,11 +58,19 @@ func TestSignAcceptsJSONAndFetchesSession(t *testing.T) {
 		gotVersion = version
 		return fake, nil
 	})
+	server.Config = &config.Config{
+		Server: config.ServerConfig{TrustNginxIP: true},
+		Protocols: []config.Protocol{{
+			Version: "9.1.16",
+			Qua:     "test-qua",
+		}},
+	}
 
 	body := `{"uin":10086,"android_id":"android-a","guid":"guid-a","version":"9.1.16","cmd":"wtlogin.login","buffer":"0a0b","seq":4096,"signUin":"1911085102"}`
 	resp := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/sign", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-For", "203.0.113.10, 10.0.0.1")
 	server.Handler().ServeHTTP(resp, req)
 
 	if resp.Code != http.StatusOK {
@@ -106,11 +114,35 @@ func TestSignAcceptsJSONAndFetchesSession(t *testing.T) {
 	if data["version"] != "9.1.16" {
 		t.Fatalf("version = %+v", data["version"])
 	}
-	if gotEnv.UIN != 10086 || gotEnv.AndroidID != "android-a" || gotEnv.GUID != "guid-a" || gotVersion != "9.1.16" {
+	if gotEnv.UIN != 10086 || gotEnv.AndroidID != "android-a" || gotEnv.GUID != "guid-a" || gotEnv.ClientIP != "203.0.113.10" || gotVersion != "9.1.16" {
 		t.Fatalf("env=%+v version=%q", gotEnv, gotVersion)
 	}
 	if fake.signReq.Cmd != "wtlogin.login" || fake.signReq.Seq != 4096 || fake.signReq.UIN != "10086" || !bytes.Equal(fake.signReq.Buffer, []byte{0x0a, 0x0b}) {
 		t.Fatalf("sign request = %+v buffer=%x", fake.signReq, fake.signReq.Buffer)
+	}
+}
+
+func TestSignIgnoresNginxHeadersByDefault(t *testing.T) {
+	fake := &fakeSession{}
+	var gotEnv env.Data
+	server := New(func(_ context.Context, envData env.Data, _ string) (Session, error) {
+		gotEnv = envData
+		return fake, nil
+	})
+
+	body := `{"uin":10086,"android_id":"android-a","guid":"guid-a","version":"9.1.16","cmd":"wtlogin.login","buffer":"0a0b","seq":4096}`
+	resp := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/sign", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-For", "203.0.113.10")
+	req.RemoteAddr = "198.51.100.20:54321"
+	server.Handler().ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", resp.Code, resp.Body.String())
+	}
+	if gotEnv.ClientIP != "198.51.100.20" {
+		t.Fatalf("client ip = %q, want remote addr", gotEnv.ClientIP)
 	}
 }
 

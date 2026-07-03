@@ -402,6 +402,63 @@ func TestManagerRegisterTracksUIN(t *testing.T) {
 	}
 }
 
+func TestManagerUINZeroUsesClientIPInSessionKey(t *testing.T) {
+	manager := newTestManager(t, true, true)
+	var created int
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		created++
+		return NewSkeleton(opts.Env), nil
+	}
+
+	first, err := manager.Fetch(context.Background(), env.Data{
+		UIN:       0,
+		AndroidID: "android-a",
+		GUID:      "guid-a",
+		ClientIP:  "203.0.113.10",
+	}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameIP, err := manager.Fetch(context.Background(), env.Data{
+		UIN:       0,
+		AndroidID: "android-a",
+		GUID:      "guid-a",
+		ClientIP:  "203.0.113.10",
+	}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherIP, err := manager.Fetch(context.Background(), env.Data{
+		UIN:       0,
+		AndroidID: "android-b",
+		GUID:      "guid-b",
+		ClientIP:  "203.0.113.11",
+	}, "9.1.16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sameIP != first {
+		t.Fatal("expected UIN 0 session to be reused for the same client IP")
+	}
+	if otherIP == first {
+		t.Fatal("expected UIN 0 session to be isolated by client IP")
+	}
+	if created != 2 {
+		t.Fatalf("created = %d, want 2", created)
+	}
+	status := manager.Status()
+	if len(status.Pools) != 2 {
+		t.Fatalf("pools = %+v", status.Pools)
+	}
+	ips := map[string]bool{}
+	for _, pool := range status.Pools {
+		ips[pool.ClientIP] = true
+	}
+	if !ips["203.0.113.10"] || !ips["203.0.113.11"] {
+		t.Fatalf("pool client IPs = %+v", status.Pools)
+	}
+}
+
 func TestManagerStatusReportsSessionPools(t *testing.T) {
 	manager := newTestManager(t, true, true)
 	manager.maxSession = 30

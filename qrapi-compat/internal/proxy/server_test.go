@@ -54,6 +54,63 @@ func TestPlainSignxConvertsUpstreamResponse(t *testing.T) {
 	}
 }
 
+func TestPlainSignxSanitizesForwardedIPByDefault(t *testing.T) {
+	var gotForwardedFor string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotForwardedFor = r.Header.Get("X-Forwarded-For")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"msg":  "success",
+			"data": map[string]string{"sign": "01", "extra": "02", "token": "03"},
+		})
+	}))
+	defer upstream.Close()
+	server := newTestServer(t, upstream.URL)
+
+	req := httptest.NewRequest(http.MethodGet, "/signx?uin=10086&version=9.1.55&cmd=wtlogin.login&seq=1&buffer=0a", nil)
+	req.Header.Set("X-Forwarded-For", "203.0.113.10")
+	req.RemoteAddr = "198.51.100.20:54321"
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if gotForwardedFor != "198.51.100.20" {
+		t.Fatalf("X-Forwarded-For = %q, want sanitized remote addr", gotForwardedFor)
+	}
+}
+
+func TestPlainSignxTrustsNginxIPWhenEnabled(t *testing.T) {
+	var gotForwardedFor string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotForwardedFor = r.Header.Get("X-Forwarded-For")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"msg":  "success",
+			"data": map[string]string{"sign": "01", "extra": "02", "token": "03"},
+		})
+	}))
+	defer upstream.Close()
+	server, err := NewServer(Config{Upstream: upstream.URL, DefaultVersion: "9.1.55", Timeout: time.Second, TrustNginxIP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/signx?uin=10086&version=9.1.55&cmd=wtlogin.login&seq=1&buffer=0a", nil)
+	req.Header.Set("X-Forwarded-For", "203.0.113.10, 10.0.0.1")
+	req.RemoteAddr = "198.51.100.20:54321"
+	resp := httptest.NewRecorder()
+	server.Handler().ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if gotForwardedFor != "203.0.113.10" {
+		t.Fatalf("X-Forwarded-For = %q, want nginx header client IP", gotForwardedFor)
+	}
+}
+
 func TestV2PlainSignxPreservesServerSignFields(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{

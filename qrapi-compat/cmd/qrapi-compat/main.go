@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -14,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	proxyproto "github.com/pires/go-proxyproto"
 	"qrapi-compat/internal/proxy"
 	"qsign/pkg/qsignserver"
 )
@@ -82,6 +84,7 @@ func main() {
 		PortDefaultVersions: portDefaultVersions,
 		Timeout:             *timeout,
 		StatsRecorder:       qsignService,
+		TrustNginxIP:        fileConfig.TrustNginxIP,
 	})
 	if err != nil {
 		log.Fatalf("create qrapi compat server: %v", err)
@@ -93,9 +96,10 @@ func main() {
 	} else {
 		log.Printf("qrapi-compat listening on %s, upstream %s", strings.Join(listenAddrs, ","), *upstream)
 	}
+	log.Printf("qrapi-compat proxy_protocol=%t trust_nginx_ip=%t", fileConfig.ProxyProtocol, fileConfig.TrustNginxIP)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := serveAll(ctx, listenAddrs, server.Handler()); err != nil {
+	if err := serveAll(ctx, listenAddrs, server.Handler(), fileConfig.ProxyProtocol); err != nil {
 		log.Fatalf("serve: %v", err)
 	}
 }
@@ -105,6 +109,8 @@ type compatFileConfig struct {
 	Engine              string
 	DefaultVersion      string
 	PortDefaultVersions map[string]string
+	ProxyProtocol       bool
+	TrustNginxIP        bool
 }
 
 func loadCompatConfig(path string) compatFileConfig {
@@ -113,6 +119,10 @@ func loadCompatConfig(path string) compatFileConfig {
 		return compatFileConfig{}
 	}
 	var raw struct {
+		Server struct {
+			ProxyProtocol bool `json:"proxy_protocol"`
+			TrustNginxIP  bool `json:"trust_nginx_ip"`
+		} `json:"server"`
 		QRAPICompat struct {
 			Listen              listenList        `json:"listen"`
 			Engine              string            `json:"engine"`
@@ -133,6 +143,8 @@ func loadCompatConfig(path string) compatFileConfig {
 		Engine:              strings.TrimSpace(raw.QRAPICompat.Engine),
 		DefaultVersion:      strings.TrimSpace(raw.QRAPICompat.DefaultVersion),
 		PortDefaultVersions: normalizePortDefaultVersions(portVersions),
+		ProxyProtocol:       raw.Server.ProxyProtocol,
+		TrustNginxIP:        raw.Server.TrustNginxIP,
 	}
 }
 
@@ -250,14 +262,24 @@ func parseListenAddrs(raw string) []string {
 	return out
 }
 
-func serveAll(ctx context.Context, addrs []string, handler http.Handler) error {
+func serveAll(ctx context.Context, addrs []string, handler http.Handler, proxyProtocol bool) error {
 	errs := make(chan error, len(addrs))
 	servers := make([]*http.Server, 0, len(addrs))
 	for _, addr := range addrs {
 		srv := &http.Server{Addr: addr, Handler: handler}
 		servers = append(servers, srv)
 		go func() {
-			err := srv.ListenAndServe()
+			ln, err := net.Listen("tcp", addr)
+			if err == nil {
+				serveListener := ln
+				if proxyProtocol {
+					serveListener = &proxyproto.Listener{
+						Listener:          ln,
+						ReadHeaderTimeout: 2 * time.Second,
+					}
+				}
+				err = srv.Serve(serveListener)
+			}
 			if errors.Is(err, http.ErrServerClosed) {
 				err = nil
 			}

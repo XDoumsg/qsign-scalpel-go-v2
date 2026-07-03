@@ -12,6 +12,10 @@ func TestLoadCompatConfig(t *testing.T) {
 	path := filepath.Join(dir, "config.json")
 	data := []byte(`{
   "init_version": "9.3.15",
+  "server": {
+    "proxy_protocol": true,
+    "trust_nginx_ip": true
+  },
   "qrapi_compat": {
     "listen": ["127.0.0.1:8090", "127.0.0.1:8091"],
     "engine": "dynarmic",
@@ -35,6 +39,9 @@ func TestLoadCompatConfig(t *testing.T) {
 	}
 	if cfg.Engine != "dynarmic" {
 		t.Fatalf("Engine = %q", cfg.Engine)
+	}
+	if !cfg.ProxyProtocol || !cfg.TrustNginxIP {
+		t.Fatalf("proxy switches = proxy_protocol:%t trust_nginx_ip:%t", cfg.ProxyProtocol, cfg.TrustNginxIP)
 	}
 	wantPorts := map[string]string{"8090": "9.1.55", "8091": "8.9.68"}
 	if !reflect.DeepEqual(cfg.PortDefaultVersions, wantPorts) {

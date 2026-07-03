@@ -156,6 +156,7 @@ func sameEnv(a, b env.Data) bool {
 		a.AndroidID == b.AndroidID &&
 		a.GUID == b.GUID &&
 		a.Qimei36 == b.Qimei36 &&
+		a.ClientIP == b.ClientIP &&
 		a.Protocol.Version == b.Protocol.Version &&
 		a.Protocol.AppID == b.Protocol.AppID
 }

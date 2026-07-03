@@ -10,6 +10,7 @@ type Data struct {
 	AndroidID string
 	GUID      string
 	Qimei36   string
+	ClientIP  string
 	Protocol  config.Protocol
 }
 

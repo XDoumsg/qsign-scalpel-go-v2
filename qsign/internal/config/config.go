@@ -28,8 +28,10 @@ type Config struct {
 }
 
 type ServerConfig struct {
-	Host string `json:"host"`
-	Port int    `json:"port"`
+	Host          string `json:"host"`
+	Port          int    `json:"port"`
+	ProxyProtocol bool   `json:"proxy_protocol"`
+	TrustNginxIP  bool   `json:"trust_nginx_ip"`
 }
 
 type UnidbgConfig struct {

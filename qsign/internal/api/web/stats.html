@@ -129,8 +129,8 @@ tbody tr:hover { background:#fbfdff; }
     <h2>会话情况</h2>
     {{if .SessionPools}}
     <div class="table-wrap"><table>
-      <thead><tr><th>UIN</th><th>版本</th><th>序号</th><th>状态</th><th>最近命令</th><th class="num">最近代码</th><th class="num">最近耗时</th><th class="num">运行时长</th><th class="num">使用次数</th><th class="num">空闲时长</th><th class="num">空闲剩余</th><th class="num">寿命剩余</th></tr></thead>
-      <tbody>{{range .SessionPools}}{{$pool := .}}{{range .Sessions}}<tr><td>{{if .UIN}}{{.UIN}}{{else}}{{$pool.UIN}}{{end}}</td><td>{{if .Version}}{{.Version}}{{else}}{{$pool.Version}}{{end}}</td><td>{{.Index}}</td><td>{{if .Closed}}closed{{else if .Busy}}busy{{else}}idle{{end}}</td><td>{{.LastCmd}}</td><td class="num">{{.LastCode}}</td><td class="num">{{.LastElapsedMS}}</td><td class="num">{{durationSeconds .OpenForSeconds}}</td><td class="num">{{.UseCount}}</td><td class="num">{{durationSeconds .IdleForSeconds}}</td><td class="num">{{durationSeconds .ExpiresIdleInSecond}}</td><td class="num">{{durationSeconds .ExpiresAgeInSeconds}}</td></tr>{{end}}{{end}}</tbody>
+      <thead><tr><th>UIN</th><th>来源 IP</th><th>版本</th><th>序号</th><th>状态</th><th>最近命令</th><th class="num">最近代码</th><th class="num">最近耗时</th><th class="num">运行时长</th><th class="num">使用次数</th><th class="num">空闲时长</th><th class="num">空闲剩余</th><th class="num">寿命剩余</th></tr></thead>
+      <tbody>{{range .SessionPools}}{{$pool := .}}{{range .Sessions}}<tr><td>{{if .UIN}}{{.UIN}}{{else}}{{$pool.UIN}}{{end}}</td><td>{{$pool.ClientIP}}</td><td>{{if .Version}}{{.Version}}{{else}}{{$pool.Version}}{{end}}</td><td>{{.Index}}</td><td>{{if .Closed}}closed{{else if .Busy}}busy{{else}}idle{{end}}</td><td>{{.LastCmd}}</td><td class="num">{{.LastCode}}</td><td class="num">{{.LastElapsedMS}}</td><td class="num">{{durationSeconds .OpenForSeconds}}</td><td class="num">{{.UseCount}}</td><td class="num">{{durationSeconds .IdleForSeconds}}</td><td class="num">{{durationSeconds .ExpiresIdleInSecond}}</td><td class="num">{{durationSeconds .ExpiresAgeInSeconds}}</td></tr>{{end}}{{end}}</tbody>
     </table></div>
     {{else}}<div class="empty">暂无会话</div>{{end}}
   </section>

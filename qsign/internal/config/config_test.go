@@ -14,6 +14,9 @@ func TestLoadKotlinConfig(t *testing.T) {
 	if cfg.InitVersion != "9.3.15" {
 		t.Fatalf("InitVersion = %q", cfg.InitVersion)
 	}
+	if cfg.Server.ProxyProtocol || cfg.Server.TrustNginxIP {
+		t.Fatalf("server proxy switches should default closed in config, server=%+v", cfg.Server)
+	}
 	if cfg.Runtime.MemcpyDetection == nil || *cfg.Runtime.MemcpyDetection != 1 {
 		t.Fatalf("Runtime.MemcpyDetection = %v", cfg.Runtime.MemcpyDetection)
 	}

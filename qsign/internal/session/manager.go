@@ -118,6 +118,7 @@ type PoolStatus struct {
 	UIN          int64           `json:"uin"`
 	AndroidID    string          `json:"android_id,omitempty"`
 	GUID         string          `json:"guid,omitempty"`
+	ClientIP     string          `json:"client_ip,omitempty"`
 	Version      string          `json:"version"`
 	Count        int             `json:"count"`
 	Idle         int             `json:"idle"`
@@ -152,6 +153,7 @@ type key struct {
 	UIN       int64
 	AndroidID string
 	GUID      string
+	ClientIP  string
 	Version   string
 }
 

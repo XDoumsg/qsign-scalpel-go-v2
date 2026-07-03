@@ -36,6 +36,7 @@ type Config struct {
 	Timeout             time.Duration
 	Client              *http.Client
 	StatsRecorder       StatsRecorder
+	TrustNginxIP        bool
 }
 
 type Server struct {
@@ -47,6 +48,7 @@ type Server struct {
 	client              *http.Client
 	codec               *qcrypto.EnvelopeCodec
 	statsRecorder       StatsRecorder
+	trustNginxIP        bool
 }
 
 type upstreamResponse struct {
@@ -143,6 +145,7 @@ func NewServer(cfg Config) (*Server, error) {
 		client:              client,
 		codec:               codec,
 		statsRecorder:       statsRecorder,
+		trustNginxIP:        cfg.TrustNginxIP,
 	}, nil
 }
 
@@ -202,6 +205,7 @@ func (s *Server) qsignPrefixHandler(prefix string) http.Handler {
 		if r.URL.RawPath != "" {
 			r2.URL.RawPath = stripQSignPrefix(r.URL.RawPath, prefix)
 		}
+		s.prepareUpstreamRequest(r2, r)
 		if s.upstreamHandler != nil {
 			s.upstreamHandler.ServeHTTP(w, r2)
 			return
@@ -262,6 +266,61 @@ func copyRequestURL(u *url.URL) *url.URL {
 	return &v
 }
 
+func (s *Server) prepareUpstreamRequest(dst *http.Request, src *http.Request) {
+	if dst == nil {
+		return
+	}
+	if dst.Header == nil {
+		dst.Header = make(http.Header)
+	}
+	ip := s.clientIP(src)
+	dst.Header.Del("X-Forwarded-For")
+	dst.Header.Del("X-Real-IP")
+	if ip == "" {
+		return
+	}
+	dst.Header.Set("X-Forwarded-For", ip)
+	dst.Header.Set("X-Real-IP", ip)
+	if dst.RemoteAddr == "" && src != nil {
+		dst.RemoteAddr = src.RemoteAddr
+	}
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if s != nil && s.trustNginxIP {
+		forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
+		if forwarded != "" {
+			for _, part := range strings.Split(forwarded, ",") {
+				if ip := normalizeIP(part); ip != "" {
+					return ip
+				}
+			}
+		}
+		if ip := normalizeIP(r.Header.Get("X-Real-IP")); ip != "" {
+			return ip
+		}
+	}
+	return normalizeIP(r.RemoteAddr)
+}
+
+func normalizeIP(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		raw = host
+	}
+	raw = strings.Trim(raw, "[]")
+	if parsed := net.ParseIP(raw); parsed != nil {
+		return parsed.String()
+	}
+	return raw
+}
+
 func (s *Server) v2ServerAPIHandler(prefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r2 := new(http.Request)
@@ -269,6 +328,7 @@ func (s *Server) v2ServerAPIHandler(prefix string) http.HandlerFunc {
 		r2.URL = copyRequestURL(r.URL)
 		r2.URL.Path = stripQSignPrefix(r.URL.Path, prefix)
 		if r2.URL.Path == "/" {
+			s.prepareUpstreamRequest(r2, r)
 			if s.upstreamHandler != nil {
 				s.upstreamHandler.ServeHTTP(w, r2)
 				return
@@ -286,6 +346,7 @@ func (s *Server) v2ServerAPIHandler(prefix string) http.HandlerFunc {
 			if !ok {
 				return
 			}
+			s.prepareUpstreamRequest(r2, r)
 			if s.upstreamHandler != nil {
 				s.upstreamHandler.ServeHTTP(w, r2)
 				return
@@ -317,6 +378,7 @@ func (s *Server) proxyQSign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Header = r.Header.Clone()
+	s.prepareUpstreamRequest(req, r)
 	resp, err := s.client.Do(req)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -370,6 +432,7 @@ func (s *Server) proxyEncryptedQSign(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Header = r.Header.Clone()
 	req.Header.Set("Content-Type", "application/json")
+	s.prepareUpstreamRequest(req, r)
 	status, responseBody, err := s.doUpstream(req)
 	if err != nil {
 		writeLegacyJSON(w, http.StatusBadGateway, compat.Failure(compat.CodeServerError, err.Error()))
@@ -580,7 +643,7 @@ func (s *Server) sign(ctx context.Context, r *http.Request, values map[string]st
 		params.Set("guid", "01")
 	}
 	s.applyAPIKey(params)
-	resp, err := s.callUpstream(ctx, "/sign", params)
+	resp, err := s.callUpstream(ctx, r, "/sign", params)
 	if err != nil {
 		return signData{}, err
 	}
@@ -626,7 +689,7 @@ func (s *Server) energy(ctx context.Context, r *http.Request, values map[string]
 	values["version"] = params.Get("version")
 	params.Set("salt", salt)
 	s.applyAPIKey(params)
-	resp, err := s.callUpstream(ctx, "/energy", params)
+	resp, err := s.callUpstream(ctx, r, "/energy", params)
 	if err != nil {
 		return "", err
 	}
@@ -648,7 +711,7 @@ func (s *Server) customEnergy(ctx context.Context, r *http.Request, values map[s
 	params.Set("version", s.defaultedProtocolVersion(r, energyProtocolVersionParam(values, version)))
 	values["version"] = params.Get("version")
 	s.applyAPIKey(params)
-	resp, err := s.callUpstream(ctx, "/custom_energy", params)
+	resp, err := s.callUpstream(ctx, r, "/custom_energy", params)
 	if err != nil {
 		return "", err
 	}
@@ -659,7 +722,7 @@ func (s *Server) customEnergy(ctx context.Context, r *http.Request, values map[s
 	return data, nil
 }
 
-func (s *Server) callUpstream(ctx context.Context, path string, params url.Values) (upstreamResponse, error) {
+func (s *Server) callUpstream(ctx context.Context, source *http.Request, path string, params url.Values) (upstreamResponse, error) {
 	target := *s.upstream
 	target.Path = strings.TrimRight(target.Path, "/") + path
 	target.RawQuery = params.Encode()
@@ -667,6 +730,7 @@ func (s *Server) callUpstream(ctx context.Context, path string, params url.Value
 	if err != nil {
 		return upstreamResponse{}, err
 	}
+	s.prepareUpstreamRequest(req, source)
 	status, body, err := s.doUpstream(req)
 	if err != nil {
 		logCompatUpstreamError(path, params, 0, 0, err.Error())
