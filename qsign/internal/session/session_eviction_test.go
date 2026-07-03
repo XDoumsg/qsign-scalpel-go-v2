@@ -510,6 +510,36 @@ func TestManagerPrestartFailureRecorded(t *testing.T) {
 	}
 }
 
+func TestManagerPrestartWarmFailureRecorded(t *testing.T) {
+	cfg := testPrestartConfig()
+	manager, err := NewManager(ManagerOptions{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		sess := NewSkeleton(opts.Env)
+		sess.signer = func(context.Context, sign.Request) (*sign.Result, error) {
+			return nil, fmt.Errorf("warm failed")
+		}
+		return sess, nil
+	}
+	manager.mu.Lock()
+	manager.prestart[cfg.Protocols[0].Version] = &prestartPool{version: cfg.Protocols[0].Version, target: 1}
+	manager.mu.Unlock()
+
+	manager.requestPrestartFill(cfg.Protocols[0].Version)
+	waitForTest(t, time.Second, func() bool {
+		status := manager.Status()
+		return len(status.Prestart) == 1 && status.Prestart[0].Failed == 1
+	})
+	status := manager.Status()
+	if status.Prestart[0].Ready != 0 || status.Prestart[0].LastError != "warm failed" {
+		t.Fatalf("prestart status = %+v", status.Prestart[0])
+	}
+}
+
 func TestManagerPrestartRefillIgnoresMaxSessionCount(t *testing.T) {
 	cfg := testPrestartConfig()
 	cfg.MaxSessionCount = 1

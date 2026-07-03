@@ -149,6 +149,11 @@ func (m *Manager) createPrestart(version string) {
 		m.finishPrestartCreate(version, nil, err)
 		return
 	}
+	if err := m.warmSession(context.Background(), sess, protocol); err != nil {
+		_ = sess.Close()
+		m.finishPrestartCreate(version, nil, err)
+		return
+	}
 	m.finishPrestartCreate(version, sess, nil)
 }
 
@@ -164,6 +169,11 @@ func (m *Manager) replacePrestart(version string, old *sessionEntry) {
 	}
 	sess, err := m.newSession(context.Background(), m.sessionOptions(m.prestartEnv(protocol), protocol))
 	if err != nil {
+		m.finishPrestartReplace(version, old, nil, err)
+		return
+	}
+	if err := m.warmSession(context.Background(), sess, protocol); err != nil {
+		_ = sess.Close()
 		m.finishPrestartReplace(version, old, nil, err)
 		return
 	}
