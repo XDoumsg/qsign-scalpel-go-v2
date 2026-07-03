@@ -17,3 +17,4 @@ qsign/stats.sqlite*
 .vscode/
 /qrapi-compat/bin/
 /.zig-cache/
+/.go-build-cache/
