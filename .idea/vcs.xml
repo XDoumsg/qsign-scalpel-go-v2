@@ -3,5 +3,8 @@
   <component name="VcsDirectoryMappings">
     <mapping directory="$PROJECT_DIR$" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/gonidbg" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/third_party/src/dynarmic" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/third_party/src/unicorn" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/third_party/src/unicorn/docs/Unicorn_Engine_Documentation" vcs="Git" />
   </component>
 </project>
