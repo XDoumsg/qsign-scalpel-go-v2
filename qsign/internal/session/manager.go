@@ -49,6 +49,7 @@ type Manager struct {
 	stopPrestart    chan struct{}
 	prestartDone    chan struct{}
 	prestartStopped bool
+	pendingSessions int
 
 	newSession func(context.Context, Options) (*Session, error)
 }

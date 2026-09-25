@@ -280,7 +280,8 @@ func (m *Manager) ensureSessionCapacity(needed int) error {
 	skipped := make(map[*Session]bool)
 	for {
 		m.mu.Lock()
-		if m.totalSessionCountLocked()+needed <= m.maxSession {
+		if m.totalSessionCountLocked()+m.pendingSessions+needed <= m.maxSession {
+			m.pendingSessions += needed
 			m.mu.Unlock()
 			return nil
 		}
@@ -303,6 +304,22 @@ func (m *Manager) ensureSessionCapacity(needed int) error {
 		m.mu.Lock()
 		m.restoreSessionCandidateLocked(candidate)
 		m.mu.Unlock()
+	}
+}
+
+func (m *Manager) releaseSessionCapacity(needed int) {
+	if m == nil || m.maxSession <= 0 || needed <= 0 {
+		return
+	}
+	m.mu.Lock()
+	m.releaseSessionCapacityLocked(needed)
+	m.mu.Unlock()
+}
+
+func (m *Manager) releaseSessionCapacityLocked(needed int) {
+	m.pendingSessions -= needed
+	if m.pendingSessions < 0 {
+		m.pendingSessions = 0
 	}
 }
 

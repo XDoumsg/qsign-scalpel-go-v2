@@ -170,25 +170,27 @@ func (m *Manager) Get(ctx context.Context, envData env.Data, version string) (*S
 		}
 		return sess, nil
 	}
-	if sess := m.popPrestartLocked(protocol.Version); sess != nil {
-		now := time.Now()
-		m.sessions[k] = []*sessionEntry{{session: sess, createdAt: now, lastUsed: now, useCount: 1}}
-		m.next[k] = 0
-		m.mu.Unlock()
-		if err := sess.SetEnv(ctx, envData); err != nil {
-			_ = sess.Close()
-			m.mu.Lock()
-			if list := m.sessions[k]; len(list) == 1 && list[0].session == sess {
-				delete(m.sessions, k)
-				delete(m.next, k)
-			}
-			m.recordPrestartFailureLocked(protocol.Version, err)
+	if m.maxSession <= 0 || m.totalSessionCountLocked() < m.maxSession {
+		if sess := m.popPrestartLocked(protocol.Version); sess != nil {
+			now := time.Now()
+			m.sessions[k] = []*sessionEntry{{session: sess, createdAt: now, lastUsed: now, useCount: 1}}
+			m.next[k] = 0
 			m.mu.Unlock()
-			m.requestPrestartFill(protocol.Version)
-			m.mu.Lock()
-		} else {
-			m.requestPrestartFill(protocol.Version)
-			return sess, nil
+			if err := sess.SetEnv(ctx, envData); err != nil {
+				_ = sess.Close()
+				m.mu.Lock()
+				if list := m.sessions[k]; len(list) == 1 && list[0].session == sess {
+					delete(m.sessions, k)
+					delete(m.next, k)
+				}
+				m.recordPrestartFailureLocked(protocol.Version, err)
+				m.mu.Unlock()
+				m.requestPrestartFill(protocol.Version)
+				m.mu.Lock()
+			} else {
+				m.requestPrestartFill(protocol.Version)
+				return sess, nil
+			}
 		}
 	}
 	if call := m.creating[k]; call != nil {
@@ -217,11 +219,13 @@ func (m *Manager) Get(ctx context.Context, envData env.Data, version string) (*S
 	}
 	created, err := m.createSessions(ctx, envData, protocol, target)
 	if err != nil {
+		m.releaseSessionCapacity(target)
 		m.finishCreate(k, call, nil, err)
 		return nil, err
 	}
 
 	m.mu.Lock()
+	m.releaseSessionCapacityLocked(target)
 	if list := m.sessions[k]; len(list) > 0 {
 		delete(m.creating, k)
 		for _, candidate := range created {
@@ -267,15 +271,18 @@ func (m *Manager) AddWorker(ctx context.Context, version string, count int) (int
 	envData := m.workerEnv(protocol)
 	created, err := m.createSessions(ctx, envData, protocol, count)
 	if err != nil {
+		m.releaseSessionCapacity(count)
 		return 0, err
 	}
 	if err := m.warmSessions(ctx, created, protocol); err != nil {
 		for _, sess := range created {
 			_ = sess.Close()
 		}
+		m.releaseSessionCapacity(count)
 		return 0, err
 	}
 	m.mu.Lock()
+	m.releaseSessionCapacityLocked(count)
 	entries := entriesForSessions(created, time.Now())
 	m.sessions[k] = append(m.sessions[k], entries...)
 	total := len(m.sessions[k])

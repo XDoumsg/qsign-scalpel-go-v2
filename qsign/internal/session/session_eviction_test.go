@@ -99,6 +99,89 @@ func TestManagerReturnsLimitWhenAllSessionsBusy(t *testing.T) {
 	manager.mu.Unlock()
 }
 
+func TestManagerReservesCapacityDuringConcurrentCreation(t *testing.T) {
+	cfg := &config.Config{
+		InitVersion:     "9.1.16",
+		AutoRegister:    true,
+		ShareToken:      true,
+		MaxSessionCount: 1,
+		Protocols: []config.Protocol{{
+			Version: "9.1.16",
+			Path:    "library/9.1.16",
+			Qua:     "V1_AND_SQ_9.1.16_8032_YYB_D",
+			Count:   1,
+		}},
+	}
+	manager, err := NewManager(ManagerOptions{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	creationStarted := make(chan struct{})
+	finishCreation := make(chan struct{})
+	manager.newSession = func(_ context.Context, opts Options) (*Session, error) {
+		close(creationStarted)
+		<-finishCreation
+		return newSignedSkeleton(opts.Env), nil
+	}
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, fetchErr := manager.Fetch(context.Background(), env.Data{UIN: 10086, AndroidID: "android-a", GUID: "guid-a"}, "9.1.16")
+		firstDone <- fetchErr
+	}()
+	<-creationStarted
+
+	if _, err := manager.Fetch(context.Background(), env.Data{UIN: 10087, AndroidID: "android-b", GUID: "guid-b"}, "9.1.16"); err == nil {
+		t.Fatal("expected pending session creation to count toward the limit")
+	}
+	close(finishCreation)
+	if err := <-firstDone; err != nil {
+		t.Fatal(err)
+	}
+
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if got := manager.totalSessionCountLocked(); got != 1 {
+		t.Fatalf("total sessions = %d, want 1", got)
+	}
+	if manager.pendingSessions != 0 {
+		t.Fatalf("pending sessions = %d, want 0", manager.pendingSessions)
+	}
+}
+
+func TestManagerReapsSessionsAboveConfiguredLimit(t *testing.T) {
+	cfg := &config.Config{
+		InitVersion:     "9.1.16",
+		MaxSessionCount: 1,
+		Protocols:       []config.Protocol{{Version: "9.1.16"}},
+	}
+	manager, err := NewManager(ManagerOptions{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	oldest := newSignedSkeleton(env.Data{UIN: 10086})
+	middle := newSignedSkeleton(env.Data{UIN: 10087})
+	newest := newSignedSkeleton(env.Data{UIN: 10088})
+	manager.mu.Lock()
+	manager.sessions[key{UIN: 10086, Version: "9.1.16"}] = []*sessionEntry{{session: oldest, lastUsed: now.Add(-3 * time.Minute)}}
+	manager.sessions[key{UIN: 10087, Version: "9.1.16"}] = []*sessionEntry{{session: middle, lastUsed: now.Add(-2 * time.Minute)}}
+	manager.sessions[key{UIN: 10088, Version: "9.1.16"}] = []*sessionEntry{{session: newest, lastUsed: now.Add(-time.Minute)}}
+	manager.mu.Unlock()
+
+	if removed := manager.reapExcess(); removed != 2 {
+		t.Fatalf("removed sessions = %d, want 2", removed)
+	}
+	if !oldest.IsClosed() || !middle.IsClosed() || newest.IsClosed() {
+		t.Fatal("expected the two oldest idle sessions to be closed")
+	}
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if got := manager.totalSessionCountLocked(); got != 1 {
+		t.Fatalf("total sessions = %d, want 1", got)
+	}
+}
+
 func TestManagerReplacesExpiredSessionWhenIdle(t *testing.T) {
 	cfg := &config.Config{
 		InitVersion:          "9.1.16",

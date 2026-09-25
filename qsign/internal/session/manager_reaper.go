@@ -7,7 +7,7 @@ import (
 )
 
 func (m *Manager) startReaper() {
-	if m == nil || m.idleTTL <= 0 {
+	if m == nil || (m.idleTTL <= 0 && m.maxSession <= 0) {
 		return
 	}
 	m.stopReaper = make(chan struct{})
@@ -23,6 +23,7 @@ func (m *Manager) reapIdleLoop(interval time.Duration) {
 		select {
 		case <-ticker.C:
 			m.reapIdle(time.Now())
+			m.reapExcess()
 		case <-m.stopReaper:
 			return
 		}
@@ -64,6 +65,42 @@ func (m *Manager) reapIdle(now time.Time) int {
 		_ = sess.Close()
 	}
 	return len(expired)
+}
+
+func (m *Manager) reapExcess() int {
+	if m == nil || m.maxSession <= 0 {
+		return 0
+	}
+	removed := 0
+	skipped := make(map[*Session]bool)
+	for {
+		m.mu.Lock()
+		if m.totalSessionCountLocked() <= m.maxSession {
+			m.mu.Unlock()
+			return removed
+		}
+		candidate, ok := m.popOldestSessionCandidateLocked(skipped)
+		m.mu.Unlock()
+		if !ok {
+			return removed
+		}
+		closed, err := candidate.entry.session.CloseIfIdle()
+		if err != nil {
+			m.mu.Lock()
+			m.restoreSessionCandidateLocked(candidate)
+			m.mu.Unlock()
+			return removed
+		}
+		m.mu.Lock()
+		if closed {
+			m.cleanupEmptyKeyLocked(candidate.key)
+			removed++
+		} else {
+			skipped[candidate.entry.session] = true
+			m.restoreSessionCandidateLocked(candidate)
+		}
+		m.mu.Unlock()
+	}
 }
 
 func (m *Manager) deleteEnvForKeyLocked(k key) {
