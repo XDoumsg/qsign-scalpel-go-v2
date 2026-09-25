@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"qsign/internal/config"
 	"qsign/internal/env"
+	"qsign/internal/jni"
 	"qsign/internal/qq"
 	"qsign/internal/session"
 	"qsign/internal/sign"
@@ -16,6 +17,18 @@ import (
 	"testing"
 	"time"
 )
+
+type detectionSession struct {
+	fakeSession
+	bit string
+}
+
+func (s *detectionSession) GlobalValue(name string) (any, bool) {
+	if name != "Detection" {
+		return nil, false
+	}
+	return &jni.DetectionResult{BitVal: s.bit}, true
+}
 
 func (f *fakeSession) Sign(_ context.Context, req sign.Request) (*sign.Result, error) {
 	f.signReq = req
@@ -119,6 +132,32 @@ func TestSignAcceptsJSONAndFetchesSession(t *testing.T) {
 	}
 	if fake.signReq.Cmd != "wtlogin.login" || fake.signReq.Seq != 4096 || fake.signReq.UIN != "10086" || !bytes.Equal(fake.signReq.Buffer, []byte{0x0a, 0x0b}) {
 		t.Fatalf("sign request = %+v buffer=%x", fake.signReq, fake.signReq.Buffer)
+	}
+}
+
+func TestSignRecordsDetectionBitInRecentStats(t *testing.T) {
+	collector := newTestStatsCollector(t)
+	server := New(func(context.Context, env.Data, string) (Session, error) {
+		return &detectionSession{bit: "101001"}, nil
+	})
+	server.Stats = collector
+	server.Config = &config.Config{Protocols: []config.Protocol{{Version: "9.1.16", Qua: "test-qua"}}}
+
+	body := `{"uin":10086,"android_id":"android-a","guid":"guid-a","version":"9.1.16","cmd":"wtlogin.login","buffer":"0a0b","seq":4096}`
+	resp := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/sign", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	server.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+
+	recent, err := collector.Recent(context.Background(), stats.Query{Days: 1, Route: "/sign"}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recent) != 1 || recent[0].Bit != "101001" {
+		t.Fatalf("recent stats = %+v", recent)
 	}
 }
 
@@ -471,7 +510,7 @@ func TestStatsHTMLRoute(t *testing.T) {
 	})
 	server.APIKey = "secret"
 	server.Stats = collector
-	collector.Record(stats.Record{Route: "/sign", Method: "POST", Status: 200, Code: 0, ElapsedMS: 12, UIN: 10086, Version: "9.1.55", HasUser: true})
+	collector.Record(stats.Record{Route: "/sign", Bit: "101001", Method: "POST", Status: 200, Code: 0, ElapsedMS: 12, UIN: 10086, Version: "9.1.55", HasUser: true})
 	collector.Record(stats.Record{Route: "/energy", Method: "GET", Status: 200, Code: 0, ElapsedMS: 8, UIN: 20001, Version: "9.1.55"})
 
 	resp := httptest.NewRecorder()
@@ -484,7 +523,7 @@ func TestStatsHTMLRoute(t *testing.T) {
 		t.Fatalf("content-type=%q", resp.Header().Get("Content-Type"))
 	}
 	body := resp.Body.String()
-	for _, want := range []string{"QSign 统计", "/sign", "10086", "9.1.55", "请求趋势", "24h", "物理内存", "CPU 负载", "1分钟负载", "SQLite", "20001"} {
+	for _, want := range []string{"QSign 统计", "/sign", "10086", "9.1.55", "位检测", "101001", "请求趋势", "24h", "物理内存", "CPU 负载", "1分钟负载", "SQLite", "20001"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q in body=%s", want, body)
 		}

@@ -131,6 +131,9 @@ func (s *Server) handleSign(w http.ResponseWriter, r *http.Request) {
 	_ = input
 	packStarted := time.Now()
 	bitVal, bitSource := bitFromSessionWithSource(sess)
+	if recorder, ok := w.(interface{ recordDetectionBit(string) }); ok {
+		recorder.recordDetectionBit(bitVal)
+	}
 	logSignf("[sign] post packets=%d detection=%s bitValLen=%d bitSource=%s tokenLen=%d\n",
 		len(packets), detectionState(sess), len(bitVal), bitSource, len(result.Token))
 	packMS := elapsedMS(packStarted)

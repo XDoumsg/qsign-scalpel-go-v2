@@ -28,6 +28,7 @@ type statsHTMLData struct {
 	Totals          []stats.TotalRow
 	Users           []stats.UserRow
 	Recent          []stats.RecentRow
+	HasRecentBit    bool
 	Trend           []stats.TrendPoint
 	TrendPath       string
 	TrendMax        int64
@@ -213,6 +214,12 @@ func (s *Server) handleStatsHTML(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, response{Code: 500, Msg: "query recent stats failed"})
 			return
 		}
+		for _, row := range data.Recent {
+			if strings.TrimSpace(row.Bit) != "" {
+				data.HasRecentBit = true
+				break
+			}
+		}
 		data.Trend, err = s.Stats.Trend(r.Context(), query)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, response{Code: 500, Msg: "query trend stats failed"})
@@ -303,6 +310,7 @@ type statsResponseWriter struct {
 	http.ResponseWriter
 	status int
 	code   int
+	bit    string
 }
 
 func (w *statsResponseWriter) Write(data []byte) (int, error) {
@@ -314,6 +322,10 @@ func (w *statsResponseWriter) Write(data []byte) (int, error) {
 
 func (w *statsResponseWriter) recordBusinessCode(code int) {
 	w.code = code
+}
+
+func (w *statsResponseWriter) recordDetectionBit(bit string) {
+	w.bit = strings.TrimSpace(bit)
 }
 
 func (s *Server) withStats(next http.Handler) http.Handler {
@@ -334,6 +346,7 @@ func (s *Server) withStats(next http.Handler) http.Handler {
 		s.Stats.Record(stats.Record{
 			Route:      routeForStats(r2),
 			Cmd:        cmdValue(values),
+			Bit:        sw.bit,
 			Method:     r.Method,
 			Status:     status,
 			Code:       sw.code,

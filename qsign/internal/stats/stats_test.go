@@ -11,7 +11,7 @@ import (
 func TestCollectorAggregatesAndQueries(t *testing.T) {
 	collector := newTestCollector(t, config.StatsConfig{Enable: true})
 	collector.Record(Record{Route: "/sign", Method: "POST", Status: 200, Code: 0, ElapsedMS: 10, UIN: 10086, Version: "9.1.55", HasUser: true})
-	collector.Record(Record{Route: "/sign", Method: "POST", Status: 200, Code: 0, ElapsedMS: 30, UIN: 10086, Version: "9.1.55", HasUser: true})
+	collector.Record(Record{Route: "/sign", Bit: "101001", Method: "POST", Status: 200, Code: 0, ElapsedMS: 30, UIN: 10086, Version: "9.1.55", HasUser: true})
 
 	totals, err := collector.Totals(context.Background(), Query{Days: 1, Route: "/sign"})
 	if err != nil {
@@ -41,7 +41,7 @@ func TestCollectorAggregatesAndQueries(t *testing.T) {
 	if len(recent) != 2 {
 		t.Fatalf("recent = %+v", recent)
 	}
-	if recent[0].ElapsedMS != 30 || recent[1].ElapsedMS != 10 {
+	if recent[0].ElapsedMS != 30 || recent[0].Bit != "101001" || recent[1].ElapsedMS != 10 || recent[1].Bit != "" {
 		t.Fatalf("recent order = %+v", recent)
 	}
 }

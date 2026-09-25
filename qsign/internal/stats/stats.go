@@ -36,6 +36,7 @@ type Collector struct {
 type Record struct {
 	Route      string
 	Cmd        string
+	Bit        string
 	Method     string
 	Status     int
 	Code       int
@@ -94,6 +95,7 @@ type RecentRow struct {
 	OccurredAt string `json:"occurred_at"`
 	Route      string `json:"route"`
 	Cmd        string `json:"cmd"`
+	Bit        string `json:"bit,omitempty"`
 	Method     string `json:"method"`
 	Status     int    `json:"status"`
 	Code       int    `json:"code"`

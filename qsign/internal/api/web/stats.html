@@ -110,9 +110,10 @@ tbody tr:hover { background:#fbfdff; }
   <section>
     <h2>最近 10 条记录</h2>
     {{if .Recent}}
+    {{$hasRecentBit := .HasRecentBit}}
     <div class="table-wrap"><table>
-      <thead><tr><th>时间</th><th>接口</th><th>命令</th><th>方法</th><th>状态</th><th>代码</th><th>UIN</th><th>版本</th><th class="num">耗时 ms</th></tr></thead>
-      <tbody>{{range .Recent}}<tr><td>{{.OccurredAt}}</td><td>{{.Route}}</td><td>{{.Cmd}}</td><td>{{.Method}}</td><td class="{{statusClass .Status}}">{{.Status}}</td><td>{{.Code}}</td><td>{{if hasRecentUIN .}}{{.UIN}}{{end}}</td><td>{{.Version}}</td><td class="num">{{.ElapsedMS}}</td></tr>{{end}}</tbody>
+      <thead><tr><th>时间</th><th>接口</th><th>命令</th>{{if $hasRecentBit}}<th>位检测</th>{{end}}<th>方法</th><th>状态</th><th>代码</th><th>UIN</th><th>版本</th><th class="num">耗时 ms</th></tr></thead>
+      <tbody>{{range .Recent}}<tr><td>{{.OccurredAt}}</td><td>{{.Route}}</td><td>{{.Cmd}}</td>{{if $hasRecentBit}}<td>{{if .Bit}}{{.Bit}}{{else}}-{{end}}</td>{{end}}<td>{{.Method}}</td><td class="{{statusClass .Status}}">{{.Status}}</td><td>{{.Code}}</td><td>{{if hasRecentUIN .}}{{.UIN}}{{end}}</td><td>{{.Version}}</td><td class="num">{{.ElapsedMS}}</td></tr>{{end}}</tbody>
     </table></div>
     {{else}}<div class="empty">暂无最近记录</div>{{end}}
   </section>

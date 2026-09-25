@@ -71,6 +71,7 @@ func (c *Collector) Record(rec Record) {
 	hour := rec.OccurredAt.Format("2006-01-02 15:00")
 	route := cleanRoute(rec.Route)
 	cmd := strings.TrimSpace(rec.Cmd)
+	bit := strings.TrimSpace(rec.Bit)
 	method := strings.ToUpper(strings.TrimSpace(rec.Method))
 	if method == "" {
 		method = "GET"
@@ -80,6 +81,7 @@ func (c *Collector) Record(rec Record) {
 		OccurredAt: rec.OccurredAt.Format("2006-01-02 15:04:05"),
 		Route:      route,
 		Cmd:        cmd,
+		Bit:        bit,
 		Method:     method,
 		Status:     rec.Status,
 		Code:       rec.Code,
@@ -286,7 +288,7 @@ func (c *Collector) Recent(ctx context.Context, q Query, limit int) ([]RecentRow
 	}
 	args = append(args, limit)
 	rows, err := c.db.QueryContext(ctx, `
-SELECT occurred_at_text, route, cmd, method, status, code, elapsed_ms, uin, version, has_user
+SELECT occurred_at_text, route, cmd, bit_value, method, status, code, elapsed_ms, uin, version, has_user
 FROM request_recent
 WHERE `+where+`
 ORDER BY occurred_at DESC, id DESC
@@ -299,7 +301,7 @@ LIMIT ?`, args...)
 	for rows.Next() {
 		var row RecentRow
 		var hasUser int
-		if err := rows.Scan(&row.OccurredAt, &row.Route, &row.Cmd, &row.Method, &row.Status, &row.Code, &row.ElapsedMS, &row.UIN, &row.Version, &hasUser); err != nil {
+		if err := rows.Scan(&row.OccurredAt, &row.Route, &row.Cmd, &row.Bit, &row.Method, &row.Status, &row.Code, &row.ElapsedMS, &row.UIN, &row.Version, &hasUser); err != nil {
 			return nil, err
 		}
 		row.HasUser = hasUser == 1
@@ -461,6 +463,7 @@ CREATE TABLE IF NOT EXISTS request_recent (
   occurred_at_text TEXT NOT NULL,
   route TEXT NOT NULL,
   cmd TEXT NOT NULL DEFAULT '',
+  bit_value TEXT NOT NULL DEFAULT '',
   method TEXT NOT NULL,
   status INTEGER NOT NULL,
   code INTEGER NOT NULL,
@@ -492,6 +495,7 @@ func (c *Collector) ensureSchema(ctx context.Context) error {
 		{"request_user_stats", "min_ms", "ALTER TABLE request_user_stats ADD COLUMN min_ms INTEGER NOT NULL DEFAULT 0"},
 		{"request_hour_stats", "min_ms", "ALTER TABLE request_hour_stats ADD COLUMN min_ms INTEGER NOT NULL DEFAULT 0"},
 		{"request_recent", "cmd", "ALTER TABLE request_recent ADD COLUMN cmd TEXT NOT NULL DEFAULT ''"},
+		{"request_recent", "bit_value", "ALTER TABLE request_recent ADD COLUMN bit_value TEXT NOT NULL DEFAULT ''"},
 	} {
 		ok, err := c.columnExists(ctx, migration.table, migration.name)
 		if err != nil {
@@ -658,9 +662,9 @@ ON CONFLICT(hour, route, method, status, code, uin, version, has_user) DO UPDATE
 			occurredAt = time.Now()
 		}
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO request_recent(occurred_at, occurred_at_text, route, cmd, method, status, code, elapsed_ms, uin, version, has_user)
-VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			occurredAt.Unix(), row.OccurredAt, row.Route, row.Cmd, row.Method, row.Status, row.Code, row.ElapsedMS, row.UIN, row.Version, hasUser); err != nil {
+INSERT INTO request_recent(occurred_at, occurred_at_text, route, cmd, bit_value, method, status, code, elapsed_ms, uin, version, has_user)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			occurredAt.Unix(), row.OccurredAt, row.Route, row.Cmd, row.Bit, row.Method, row.Status, row.Code, row.ElapsedMS, row.UIN, row.Version, hasUser); err != nil {
 			_ = tx.Rollback()
 			return err
 		}
