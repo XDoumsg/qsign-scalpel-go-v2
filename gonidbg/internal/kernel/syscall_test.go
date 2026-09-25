@@ -1,7 +1,10 @@
 package kernel
 
 import (
+	"bytes"
+	"encoding/binary"
 	"os"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -12,6 +15,7 @@ import (
 
 type testBackend struct {
 	mem    map[uint64]byte
+	regs   map[emu.Reg]uint64
 	maps   []memoryCall
 	unmaps []memoryCall
 }
@@ -21,7 +25,9 @@ type memoryCall struct {
 	size uint64
 }
 
-func newTestBackend() *testBackend { return &testBackend{mem: map[uint64]byte{}} }
+func newTestBackend() *testBackend {
+	return &testBackend{mem: map[uint64]byte{}, regs: map[emu.Reg]uint64{}}
+}
 
 func (b *testBackend) MemMap(addr, size uint64, _ int) error {
 	b.maps = append(b.maps, memoryCall{addr: addr, size: size})
@@ -31,17 +37,17 @@ func (b *testBackend) MemUnmap(addr, size uint64) error {
 	b.unmaps = append(b.unmaps, memoryCall{addr: addr, size: size})
 	return nil
 }
-func (b *testBackend) MemProtect(uint64, uint64, int) error    { return nil }
-func (b *testBackend) RegRead(emu.Reg) (uint64, error)         { return 0, nil }
-func (b *testBackend) RegWrite(emu.Reg, uint64) error          { return nil }
-func (b *testBackend) ReadGPRegs() ([34]uint64, error)         { return [34]uint64{}, nil }
-func (b *testBackend) Start(uint64, uint64) error              { return nil }
-func (b *testBackend) StartCount(uint64, uint64, uint64) error { return nil }
-func (b *testBackend) Stop() error                             { return nil }
-func (b *testBackend) SaveContext() (emu.CPUContext, error)    { return nil, nil }
-func (b *testBackend) RestoreContext(emu.CPUContext) error     { return nil }
-func (b *testBackend) FlushCache() error                       { return nil }
-func (b *testBackend) Close() error                            { return nil }
+func (b *testBackend) MemProtect(uint64, uint64, int) error     { return nil }
+func (b *testBackend) RegRead(reg emu.Reg) (uint64, error)      { return b.regs[reg], nil }
+func (b *testBackend) RegWrite(reg emu.Reg, value uint64) error { b.regs[reg] = value; return nil }
+func (b *testBackend) ReadGPRegs() ([34]uint64, error)          { return [34]uint64{}, nil }
+func (b *testBackend) Start(uint64, uint64) error               { return nil }
+func (b *testBackend) StartCount(uint64, uint64, uint64) error  { return nil }
+func (b *testBackend) Stop() error                              { return nil }
+func (b *testBackend) SaveContext() (emu.CPUContext, error)     { return nil, nil }
+func (b *testBackend) RestoreContext(emu.CPUContext) error      { return nil }
+func (b *testBackend) FlushCache() error                        { return nil }
+func (b *testBackend) Close() error                             { return nil }
 func (b *testBackend) HookCode(uint64, uint64, emu.CodeHookFunc) (emu.HookHandle, error) {
 	return nil, nil
 }
@@ -49,6 +55,9 @@ func (b *testBackend) HookInterrupt(emu.InterruptHookFunc) (emu.HookHandle, erro
 	return nil, nil
 }
 func (b *testBackend) HookMemInvalid(func(emu.Backend, int, uint64, int, int64) bool) (emu.HookHandle, error) {
+	return nil, nil
+}
+func (b *testBackend) HookMemWrite(uint64, uint64, func(emu.Backend, uint64, int, int64)) (emu.HookHandle, error) {
 	return nil, nil
 }
 
@@ -71,6 +80,84 @@ func writeCString(t *testing.T, b *testBackend, addr uint64, s string) {
 	t.Helper()
 	if err := b.MemWrite(addr, append([]byte(s), 0)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDispatchReportsMissingSyscallAndReturnsENOSYS(t *testing.T) {
+	be := newTestBackend()
+	be.regs[emu.RegX8] = SYS_mincore
+	be.regs[emu.RegX0] = 0x40000000
+	be.regs[emu.RegX1] = 0x1000
+	be.regs[emu.RegX2] = 0x50000000
+	be.regs[emu.RegPC] = 0x1306aabc
+	be.regs[emu.RegLR] = 0x18398d48
+	var stderr bytes.Buffer
+	ctx := &Context{B: be, ErrorWriter: &stderr}
+
+	ctx.Dispatch()
+
+	if got := int64(be.regs[emu.RegX0]); got != -ENOSYS {
+		t.Fatalf("return = %d, want %d", got, -ENOSYS)
+	}
+	message := stderr.String()
+	for _, want := range []string{"ERROR unimplemented", "nr=232", "name=mincore", "pc=0x1306aabc", "lr=0x18398d48"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("error %q does not contain %q", message, want)
+		}
+	}
+}
+
+func TestSysPipe2ReadvAndGetrusage(t *testing.T) {
+	be := newTestBackend()
+	ctx := &Context{B: be, Epoch: 1}
+	pipefd := uint64(0x4000)
+	if got := sysPipe2(ctx, [6]uint64{pipefd}); got != 0 {
+		t.Fatalf("pipe2 = %d", got)
+	}
+	fds, err := be.MemRead(pipefd, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readFd := int32(binary.LittleEndian.Uint32(fds[0:4]))
+	writeFd := int32(binary.LittleEndian.Uint32(fds[4:8]))
+	if readFd == writeFd || ctx.files[readFd] == nil || ctx.files[writeFd] == nil {
+		t.Fatalf("fds = %d %d", readFd, writeFd)
+	}
+	src := uint64(0x5000)
+	if err := be.MemWrite(src, []byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	if got := sysWrite(ctx, [6]uint64{uint64(writeFd), src, 3}); got != 3 {
+		t.Fatalf("pipe write = %d", got)
+	}
+	dst := uint64(0x6000)
+	iov := uint64(0x7000)
+	var ent [16]byte
+	binary.LittleEndian.PutUint64(ent[0:], dst)
+	binary.LittleEndian.PutUint64(ent[8:], 8)
+	if err := be.MemWrite(iov, ent[:]); err != nil {
+		t.Fatal(err)
+	}
+	if got := sysReadv(ctx, [6]uint64{uint64(readFd), iov, 1}); got != 3 {
+		t.Fatalf("readv = %d", got)
+	}
+	got, err := be.MemRead(dst, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "abc" {
+		t.Fatalf("pipe data = %q", got)
+	}
+	usage := uint64(0x8000)
+	if got := sysGetrusage(ctx, [6]uint64{0, usage}); got != 0 {
+		t.Fatalf("getrusage = %d", got)
+	}
+	buf, err := be.MemRead(usage, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binary.LittleEndian.Uint64(buf[0:]) != 1 {
+		t.Fatalf("ru_utime sec = %d", binary.LittleEndian.Uint64(buf[0:]))
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"github.com/sisi0318/gonidbg/internal/emu"
 	"github.com/sisi0318/gonidbg/internal/memory"
 	"github.com/sisi0318/gonidbg/internal/vfs"
+	"io"
 	"os"
 	"sync"
 	"time"
@@ -21,6 +22,10 @@ const (
 	SYS_openat            = 56
 	SYS_close             = 57
 	SYS_pipe2             = 59
+	SYS_readv             = 65
+	SYS_setpriority       = 140
+	SYS_setsockopt        = 153
+	SYS_getrusage         = 165
 	SYS_getdents64        = 61
 	SYS_lseek             = 62
 	SYS_read              = 63
@@ -60,6 +65,7 @@ const (
 	SYS_clone             = 220
 	SYS_mmap              = 222
 	SYS_mprotect          = 226
+	SYS_mincore           = 232
 	SYS_madvise           = 233
 	SYS_prctl             = 167
 	SYS_prlimit64         = 261
@@ -68,12 +74,16 @@ const (
 	// sockets (bionic on android routes these as real syscalls)
 	SYS_socket      = 198
 	SYS_connect     = 203
+	SYS_sendto      = 206
+	SYS_recvfrom    = 207
 	SYS_sigaltstack = 132
 )
 
 const (
 	ENOSYS = 38
 	EPERM  = 1
+	EAGAIN = 11
+	EFAULT = 14
 	EBADF  = 9
 	ENOENT = 2
 	EEXIST = 17
@@ -88,6 +98,9 @@ type Context struct {
 	Pid     int
 	PPid    int
 	Verbose bool
+	// ErrorWriter receives unconditional diagnostics for missing syscalls.
+	// It defaults to os.Stderr when nil.
+	ErrorWriter io.Writer
 	// Epoch, if non-zero, pins gettimeofday/clock_gettime to this fixed Unix time
 	// (seconds) instead of the host clock — for deterministic, reproducible runs
 	// (reverse-engineering: the same inputs must yield the same signature).
@@ -100,6 +113,9 @@ type Context struct {
 	// syscall semantics.
 	TraceContext func(pc, lr uint64) string
 	CurrentTID   func() int
+	// CloneThread, when set, turns clone(CLONE_VM|CLONE_THREAD) into a
+	// cooperative fiber. It reports the new tid.
+	CloneThread func(flags, stack, arg uint64) (int, bool)
 
 	brkCur    uint64 // current program break (0 = uninitialized)
 	Exited    bool   // guest called exit/exit_group
@@ -125,6 +141,12 @@ type openFile struct {
 	dir      bool
 	entries  []vfs.DirEntry
 	chardev  bool
+	pipe     *pipePair
+	pipeRead bool
+}
+
+type pipePair struct {
+	data []byte
 }
 
 type Handler func(c *Context, args [6]uint64) int64
@@ -178,15 +200,26 @@ var table = map[uint64]Handler{
 	SYS_sched_getaffinity: sysSchedGetaffinity,
 	SYS_socket:            sysSocket,
 	SYS_connect:           sysConnect,
+	SYS_sendto:            sysSendto,
+	SYS_recvfrom:          sysRecvfrom,
+	SYS_ppoll:             sysPpoll,
 	SYS_nanosleep:         sysNanosleep,
 	SYS_clockNanosleep:    sysNanosleep,
 	SYS_sigaltstack:       func(c *Context, _ [6]uint64) int64 { return 0 },
+	SYS_pipe2:             sysPipe2,
+	SYS_readv:             sysReadv,
+	SYS_setpriority:       func(c *Context, _ [6]uint64) int64 { return 0 },
+	SYS_setsockopt:        func(c *Context, _ [6]uint64) int64 { return 0 },
+	SYS_getrusage:         sysGetrusage,
+	SYS_clone:             sysClone,
 }
 
 var Names = map[uint64]string{
 	SYS_getcwd: "getcwd", SYS_ioctl: "ioctl", SYS_faccessat: "faccessat",
 	SYS_openat: "openat", SYS_close: "close", SYS_getdents64: "getdents64",
 	SYS_lseek: "lseek", SYS_read: "read", SYS_write: "write", SYS_writev: "writev",
+	SYS_pipe2: "pipe2", SYS_readv: "readv", SYS_setpriority: "setpriority",
+	SYS_setsockopt: "setsockopt", SYS_getrusage: "getrusage", SYS_clone: "clone",
 	SYS_pread64: "pread64", SYS_ppoll: "ppoll", SYS_readlinkat: "readlinkat",
 	SYS_newfstatat: "newfstatat", SYS_fstat: "fstat", SYS_exit: "exit",
 	SYS_exit_group: "exit_group", SYS_set_tid_address: "set_tid_address",
@@ -196,9 +229,10 @@ var Names = map[uint64]string{
 	SYS_gettid: "gettid", SYS_sysinfo: "sysinfo", SYS_brk: "brk",
 	SYS_unlinkat: "unlinkat", SYS_renameat: "renameat",
 	SYS_munmap: "munmap", SYS_mremap: "mremap", SYS_mmap: "mmap",
-	SYS_mprotect: "mprotect", SYS_madvise: "madvise", SYS_prctl: "prctl",
+	SYS_mprotect: "mprotect", SYS_mincore: "mincore", SYS_madvise: "madvise", SYS_prctl: "prctl",
 	SYS_prlimit64: "prlimit64", SYS_getrandom: "getrandom", SYS_statx: "statx",
-	SYS_socket: "socket", SYS_connect: "connect", SYS_rt_sigaction: "rt_sigaction",
+	SYS_socket: "socket", SYS_connect: "connect",
+	SYS_sendto: "sendto", SYS_recvfrom: "recvfrom", SYS_rt_sigaction: "rt_sigaction",
 	SYS_rt_sigprocmask: "rt_sigprocmask", SYS_sched_yield: "sched_yield",
 	SYS_sched_getaffinity: "sched_getaffinity", SYS_nanosleep: "nanosleep",
 	SYS_clockNanosleep: "clock_nanosleep", SYS_sigaltstack: "sigaltstack",

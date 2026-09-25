@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func (c *Context) fdTable() map[int32]*openFile {
@@ -167,9 +168,7 @@ func (c *Context) Dispatch() {
 	h, ok := table[num]
 	var ret int64
 	if !ok || h == nil {
-		if c.Verbose {
-			fmt.Printf("[syscall] UNIMPLEMENTED #%d (%s) args=%v\n", num, Names[num], args)
-		}
+		c.reportMissingSyscall(num, args)
 		ret = -ENOSYS
 	} else {
 		ret = h(c, args)
@@ -177,6 +176,22 @@ func (c *Context) Dispatch() {
 	c.setErrnoFromRet(ret)
 	c.B.RegWrite(emu.RegX0, uint64(ret))
 	c.traceSyscall(num, args, ret)
+}
+
+func (c *Context) reportMissingSyscall(num uint64, args [6]uint64) {
+	w := c.ErrorWriter
+	if w == nil {
+		w = os.Stderr
+	}
+	name := Names[num]
+	if name == "" {
+		name = fmt.Sprintf("sys_%d", num)
+	}
+	pc, _ := c.B.RegRead(emu.RegPC)
+	lr, _ := c.B.RegRead(emu.RegLR)
+	fmt.Fprintf(w,
+		"[syscall] ERROR unimplemented nr=%d name=%s args=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x] pc=0x%x lr=0x%x\n",
+		num, name, args[0], args[1], args[2], args[3], args[4], args[5], pc, lr)
 }
 
 func (c *Context) setErrnoFromRet(ret int64) {
@@ -253,6 +268,9 @@ func sysMadvise(c *Context, a [6]uint64) int64 {
 
 func sysWrite(c *Context, a [6]uint64) int64 {
 	fd, buf, n := a[0], a[1], a[2]
+	if f := c.fdTable()[int32(fd)]; f != nil && f.pipe != nil {
+		return c.writePipe(f, buf, n)
+	}
 	// writable file fd -> store into the overlay
 	if f := c.fdTable()[int32(fd)]; f != nil && f.writable {
 		d, err := c.B.MemRead(buf, n)
@@ -297,6 +315,12 @@ func sysWritev(c *Context, a [6]uint64) int64 {
 		}
 		d, err := c.B.MemRead(base, ln)
 		if err != nil {
+			continue
+		}
+		if wf != nil && wf.pipe != nil {
+			if wrote := c.writePipe(wf, base, ln); wrote > 0 {
+				total += wrote
+			}
 			continue
 		}
 		if wf != nil && wf.writable { // append to the writable file overlay
@@ -416,6 +440,9 @@ func sysRead(c *Context, a [6]uint64) int64 {
 		return -EBADF
 	}
 	before := f.pos
+	if f.pipe != nil {
+		return c.readPipe(f, a[1], a[2], before)
+	}
 	if f.chardev {
 		c.traceRead(f, a[0], a[1], a[2], before, 0)
 		return 0
@@ -438,4 +465,148 @@ func sysRead(c *Context, a [6]uint64) int64 {
 func sysClose(c *Context, a [6]uint64) int64 {
 	delete(c.fdTable(), int32(a[0]))
 	return 0
+}
+
+func sysPipe2(c *Context, a [6]uint64) int64 {
+	pipefd := a[0]
+	if pipefd == 0 {
+		return -EFAULT
+	}
+	pair := &pipePair{}
+	t := c.fdTable()
+	readFd := c.allocFd()
+	t[readFd] = &openFile{path: "pipe", pipe: pair, pipeRead: true}
+	writeFd := c.allocFd()
+	t[writeFd] = &openFile{path: "pipe", pipe: pair}
+	var buf [8]byte
+	binary.LittleEndian.PutUint32(buf[0:], uint32(readFd))
+	binary.LittleEndian.PutUint32(buf[4:], uint32(writeFd))
+	if err := c.B.MemWrite(pipefd, buf[:]); err != nil {
+		delete(t, readFd)
+		delete(t, writeFd)
+		return -EFAULT
+	}
+	return 0
+}
+
+func (c *Context) readPipe(f *openFile, buf, n uint64, before int64) int64 {
+	if f == nil || !f.pipeRead || f.pipe == nil {
+		return -EBADF
+	}
+	if n > uint64(len(f.pipe.data)) {
+		n = uint64(len(f.pipe.data))
+	}
+	if n == 0 {
+		c.traceRead(f, 0, buf, n, before, 0)
+		return 0
+	}
+	if err := c.B.MemWrite(buf, f.pipe.data[:n]); err != nil {
+		return -EFAULT
+	}
+	f.pipe.data = append([]byte(nil), f.pipe.data[n:]...)
+	f.pos += int64(n)
+	c.traceRead(f, 0, buf, n, before, int64(n))
+	return int64(n)
+}
+
+func (c *Context) writePipe(f *openFile, buf, n uint64) int64 {
+	if f == nil || f.pipe == nil || f.pipeRead {
+		return -EBADF
+	}
+	if n == 0 {
+		return 0
+	}
+	data, err := c.B.MemRead(buf, n)
+	if err != nil {
+		return -EFAULT
+	}
+	f.pipe.data = append(f.pipe.data, data...)
+	f.pos += int64(len(data))
+	return int64(len(data))
+}
+
+func sysReadv(c *Context, a [6]uint64) int64 {
+	f := c.fdTable()[int32(a[0])]
+	if f == nil {
+		return -EBADF
+	}
+	iov, cnt := a[1], a[2]
+	total := int64(0)
+	for i := uint64(0); i < cnt && i < 64; i++ {
+		ent, err := c.B.MemRead(iov+i*16, 16)
+		if err != nil {
+			return -EFAULT
+		}
+		base := binary.LittleEndian.Uint64(ent[0:])
+		ln := binary.LittleEndian.Uint64(ent[8:])
+		if ln == 0 {
+			continue
+		}
+		var n int64
+		switch {
+		case f.pipe != nil:
+			n = c.readPipe(f, base, ln, f.pos)
+		case f.chardev:
+			n = 0
+		default:
+			n = sysRead(c, [6]uint64{a[0], base, ln})
+		}
+		if n < 0 {
+			if total == 0 {
+				return n
+			}
+			break
+		}
+		total += n
+		if uint64(n) < ln {
+			break
+		}
+	}
+	return total
+}
+
+func sysClone(c *Context, a [6]uint64) int64 {
+	const (
+		cloneVM     = 0x100
+		cloneThread = 0x10000
+	)
+	flags := a[0]
+	if flags&(cloneVM|cloneThread) != cloneVM|cloneThread || c.CloneThread == nil {
+		return -ENOSYS
+	}
+	tid, ok := c.CloneThread(flags, a[1], a[3])
+	if !ok || tid <= 0 {
+		return -EAGAIN
+	}
+	return int64(tid)
+}
+
+func sysGetrusage(c *Context, a [6]uint64) int64 {
+	who, usage := a[0], a[1]
+	if who > 1 || usage == 0 {
+		return -EINVAL
+	}
+	var buf [144]byte
+	sec, nsec := c.elapsed()
+	// timeval ru_utime and ru_stime: seconds + microseconds.
+	usec := nsec / 1000
+	binary.LittleEndian.PutUint64(buf[0:], uint64(sec))
+	binary.LittleEndian.PutUint64(buf[8:], uint64(usec))
+	binary.LittleEndian.PutUint64(buf[16:], uint64(sec))
+	binary.LittleEndian.PutUint64(buf[24:], uint64(usec))
+	if err := c.B.MemWrite(usage, buf[:]); err != nil {
+		return -EFAULT
+	}
+	return 0
+}
+
+func (c *Context) elapsed() (int64, int64) {
+	if c.Epoch > 0 {
+		return 1, 0
+	}
+	if c.timeStart.IsZero() {
+		c.timeStart = time.Now()
+	}
+	d := time.Since(c.timeStart)
+	return int64(d / time.Second), int64(d % time.Second)
 }

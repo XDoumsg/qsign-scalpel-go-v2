@@ -84,8 +84,15 @@ func QSecMMKVValue(key string) string {
 }
 
 func LookupQSecMMKVValue(key string) (string, bool) {
-	value, ok := QSecMMKVValues()[key]
-	return value, ok
+	if value, ok := QSecMMKVValues()[key]; ok {
+		return value, true
+	}
+	// 9.3.70 libfekit asks for numbered feature switches that are not stored as
+	// literal strings. An absent MMKV entry is empty, same as o3_switch_XXSignPerfTest.
+	if strings.HasPrefix(key, "o3_switch_") {
+		return "", true
+	}
+	return "", false
 }
 
 func TimeMD5Hex(epochMS int64) string {

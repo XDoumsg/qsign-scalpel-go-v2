@@ -38,7 +38,7 @@ func TestAndroidProperties(t *testing.T) {
 
 func TestDefaultDTCProfile(t *testing.T) {
 	dtc := DefaultDTCProfile()
-	if DefaultQSignVersion != "9.3.15" {
+	if DefaultQSignVersion != "9.3.70" {
 		t.Fatalf("DefaultQSignVersion = %q", DefaultQSignVersion)
 	}
 	if dtc.AppVersionName != DefaultQSignVersion || dtc.AppVersionCode != "8032" {

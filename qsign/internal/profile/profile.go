@@ -7,7 +7,7 @@ const (
 	DefaultPPID                 = 2032
 	ErrnoENOENT                 = 2
 	ErrnoEACCES                 = 13
-	DefaultQSignVersion         = "9.3.15"
+	DefaultQSignVersion         = "9.3.70"
 	ReportVersion               = "6.100.248"
 	ReportAndroidOS             = "12"
 	ReportBrand                 = "Redmi"

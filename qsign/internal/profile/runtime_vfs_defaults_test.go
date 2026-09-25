@@ -144,6 +144,7 @@ func TestMMKVAndSystemValues(t *testing.T) {
 	}
 	qsecMMKVCases := map[string]string{
 		"o3_switch_XXSignPerfTest":      "",
+		"o3_switch_31":                  "",
 		"SensorList-20231221":           DefaultTimeMD5Hex,
 		"USB-ST-20231221":               "mtp,adb",
 		"SIM-ST-20231221":               "0",

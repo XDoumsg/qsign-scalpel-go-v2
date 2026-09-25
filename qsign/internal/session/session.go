@@ -18,7 +18,7 @@ var ErrClosed = errors.New("session closed")
 var (
 	sessionBorrowTimeout = 60 * time.Second
 	sessionWarmupTimeout = 60 * time.Second
-	sessionTaskTimeout   = 10 * time.Second
+	sessionTaskTimeout   = 60 * time.Second
 )
 
 type Options struct {

@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"github.com/sisi0318/gonidbg/internal/emu"
@@ -178,10 +179,62 @@ func sysSocket(c *Context, _ [6]uint64) int64 {
 }
 
 func sysConnect(c *Context, a [6]uint64) int64 {
-	if c.fdTable()[int32(a[0])] == nil {
+	f := c.fdTable()[int32(a[0])]
+	if f == nil {
 		return -EBADF
 	}
+	family, path := sockaddr(c, a[1], a[2])
+	// AF_UNIX (1). 9.3.70 libfekit polls a local socket during sign; failing
+	// the connect leaves that thread retrying until the session task times out.
+	if family == 1 {
+		f.path = path
+		return 0
+	}
 	return -EPERM
+}
+
+func sockaddr(c *Context, addr, length uint64) (uint16, string) {
+	if c == nil || c.B == nil || addr == 0 || length < 2 || length > 256 {
+		return 0, ""
+	}
+	data, err := c.B.MemRead(addr, length)
+	if err != nil || len(data) < 2 {
+		return 0, ""
+	}
+	family := binary.LittleEndian.Uint16(data[:2])
+	if family != 1 || len(data) <= 2 {
+		return family, ""
+	}
+	path := data[2:]
+	if i := bytes.IndexByte(path, 0); i >= 0 {
+		path = path[:i]
+	}
+	return family, string(path)
+}
+
+func sysSendto(c *Context, a [6]uint64) int64 {
+	f := c.fdTable()[int32(a[0])]
+	if f == nil {
+		return -EBADF
+	}
+	// Report the bytes as sent. The local socket has no peer; a short write
+	// would just make libfekit retry the same property probe.
+	return int64(a[2])
+}
+
+func sysPpoll(c *Context, a [6]uint64) int64 {
+	// No emulated socket peer ever becomes readable. A zero timeout tells the
+	// caller immediately; honoring its sleep would stall the sign task.
+	_ = a
+	return 0
+}
+
+func sysRecvfrom(c *Context, a [6]uint64) int64 {
+	f := c.fdTable()[int32(a[0])]
+	if f == nil {
+		return -EBADF
+	}
+	return 0
 }
 
 func sysExit(c *Context, a [6]uint64) int64 {

@@ -132,6 +132,7 @@ func New(cfg Config) (*Emulator, error) {
 	}
 	e.kctx = &kernel.Context{B: be, Mem: e.mem, VFS: e.fs, Pid: pid, PPid: ppid, Verbose: cfg.Verbose, Epoch: cfg.Epoch, ErrnoAddr: e.errno, UID: cfg.UID}
 	e.kctx.CurrentTID = e.currentThreadID
+	e.kctx.CloneThread = e.cloneThread
 	e.kctx.TraceContext = func(pc, lr uint64) string {
 		thread := "main"
 		if e.curFiber != nil {

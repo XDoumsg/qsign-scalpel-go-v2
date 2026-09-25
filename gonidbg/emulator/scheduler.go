@@ -55,6 +55,8 @@ const (
 	sysNRfutex                = 98
 	sysNRnanosleep            = 101
 	sysNRclockNanosleep       = 115
+	sysNRclone                = 220
+	sysNRppoll                = 73
 	futexOpWait               = 0
 	futexOpWake               = 1
 	futexOpWaitBitset         = 9
@@ -85,6 +87,28 @@ func threadTracef(format string, args ...any) {
 		_, _ = fmt.Fprintf(f, format, args...)
 		_ = f.Close()
 	}
+}
+
+// cloneThread handles clone(CLONE_VM|CLONE_THREAD). Bionic puts the child
+// entry in x1 and its argument in x3; the child runs as a cooperative fiber.
+func (e *Emulator) cloneThread(_, stack, arg uint64) (int, bool) {
+	if e == nil || stack == 0 {
+		return 0, false
+	}
+	entry, err := readU64(e.be, stack)
+	if err != nil || entry == 0 {
+		return 0, false
+	}
+	f := e.newFiber(entry, arg)
+	return f.tid, true
+}
+
+func readU64(b emu.Backend, addr uint64) (uint64, error) {
+	data, err := b.MemRead(addr, 8)
+	if err != nil || len(data) < 8 {
+		return 0, err
+	}
+	return binary.LittleEndian.Uint64(data), nil
 }
 
 // newFiber registers a pthread_create'd start routine as a runnable fiber with
@@ -383,6 +407,10 @@ func (e *Emulator) handleSchedSyscall(b emu.Backend, num uint64) bool {
 		}
 	case sysNRnanosleep, sysNRclockNanosleep:
 		return false
+	case sysNRclone:
+		return false
+	case sysNRppoll:
+		return false
 	}
 	return false
 }
@@ -415,7 +443,7 @@ func (e *Emulator) afterKernelSyscallYield(b emu.Backend, num uint64) {
 		return
 	}
 	switch num {
-	case sysNRnanosleep, sysNRclockNanosleep:
+	case sysNRclone, sysNRppoll, sysNRnanosleep, sysNRclockNanosleep:
 		e.yieldReason = yieldSleep
 		e.traceSchedSyscall(b, "sched sleep")
 		_ = b.Stop()

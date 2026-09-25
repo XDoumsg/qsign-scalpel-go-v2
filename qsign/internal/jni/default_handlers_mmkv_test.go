@@ -118,6 +118,7 @@ func TestMMKVValueUsesKotlinStateBackedBranches(t *testing.T) {
 		want string
 	}{
 		{key: "o3_switch_XXSignPerfTest", want: ""},
+		{key: "o3_switch_31", want: ""},
 		{key: "bootrecord@202407251547", want: ""},
 		{key: "HighReliabilityReporterCache", want: ""},
 		{key: "QSEC.P.CONFIG.module.20240618", want: "0"},

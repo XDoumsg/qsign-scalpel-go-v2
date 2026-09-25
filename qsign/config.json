@@ -25,7 +25,7 @@
     "enable": true,
     "ttl_seconds": 600,
     "versions": [
-      {"version": "9.3.15", "count": 1},
+      {"version": "9.3.70", "count": 1},
       {"version": "8.9.68", "count": 1}
     ]
   },
@@ -41,16 +41,26 @@
   "qrapi_compat": {
     "listen": ["0.0.0.0:8090", "0.0.0.0:8091"],
     "engine": "dynarmic",
-    "default_version": "9.3.15",
+    "default_version": "9.3.70",
     "port_default_versions": {
-      "8090": "9.3.15",
+      "8090": "9.3.70",
       "8091": "8.9.68"
     }
   },
   "common_files": "library/common",
-  "init_version": "9.3.15",
-  "allowed_versions": ["9.3.15", "9.1.55", "9.1.35", "9.1.25", "9.1.16", "9.0.81", "8.9.68"],
+  "init_version": "9.3.70",
+  "allowed_versions": ["9.3.70", "9.3.15", "9.1.55", "9.1.35", "9.1.25", "9.1.16", "9.0.81", "8.9.68"],
   "protocols": [
+    {
+      "version": "9.3.70",
+      "path": "library/9.3.70",
+      "count": 1,
+      "qua": "V1_AND_SQ_9.3.70_16410_YYB_D",
+      "code": "16410",
+      "appid": 537395438,
+      "package_name": "com.tencent.mobileqq",
+      "enable": true
+    },
     {
       "version": "9.3.15",
       "path": "library/9.3.15",

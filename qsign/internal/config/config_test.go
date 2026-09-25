@@ -11,7 +11,7 @@ func TestLoadKotlinConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.InitVersion != "9.3.15" {
+	if cfg.InitVersion != "9.3.70" {
 		t.Fatalf("InitVersion = %q", cfg.InitVersion)
 	}
 	if cfg.Server.ProxyProtocol || cfg.Server.TrustNginxIP {
@@ -20,10 +20,10 @@ func TestLoadKotlinConfig(t *testing.T) {
 	if cfg.Runtime.MemcpyDetection == nil || *cfg.Runtime.MemcpyDetection != 1 {
 		t.Fatalf("Runtime.MemcpyDetection = %v", cfg.Runtime.MemcpyDetection)
 	}
-	if protocol, ok := cfg.Protocol("9.3.15"); !ok {
-		t.Fatal("missing 9.3.15 protocol")
-	} else if protocol.Qua != "V1_AND_SQ_9.3.15_14880_YYB_D" || protocol.Code != "14880" || protocol.AppID != 537369799 {
-		t.Fatalf("9.3.15 protocol = %+v", protocol)
+	if protocol, ok := cfg.Protocol("9.3.70"); !ok {
+		t.Fatal("missing 9.3.70 protocol")
+	} else if protocol.Qua != "V1_AND_SQ_9.3.70_16410_YYB_D" || protocol.Code != "16410" || protocol.AppID != 537395438 {
+		t.Fatalf("9.3.70 protocol = %+v", protocol)
 	}
 	protocol, ok := cfg.Protocol("9.1.16")
 	if !ok {
