@@ -6,6 +6,7 @@
 /bin/
 /qsign/bin/
 /dist/
+/qsign.zip
 *.log
 *.tmp
 stats.sqlite*
