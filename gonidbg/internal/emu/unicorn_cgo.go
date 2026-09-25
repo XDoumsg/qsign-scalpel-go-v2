@@ -253,6 +253,20 @@ func (b *unicornBackend) HookMemInvalid(fn func(Backend, int, uint64, int, int64
 	return &ucHook{b, uint64(hh), id}, nil
 }
 
+func (b *unicornBackend) HookMemWrite(start, end uint64, fn func(Backend, uint64, int, int64)) (HookHandle, error) {
+	id := registerCB(&hookReg{be: b, mem: func(be Backend, _ int, addr uint64, size int, value int64) bool {
+		fn(be, addr, size, value)
+		return false
+	}})
+	var hh C.uint64_t
+	if e := C.ucs_hook_mem_write(b.e, &hh, C.uint64_t(start), C.uint64_t(end), C.uint64_t(id)); e != C.UC_ERR_OK {
+		unregisterCB(id)
+		return nil, ucErr("hook_mem_write", e)
+	}
+	b.cbs = append(b.cbs, id)
+	return &ucHook{b, uint64(hh), id}, nil
+}
+
 func (b *unicornBackend) Start(begin, until uint64) error {
 	if e := C.ucs_emu_start(b.e, C.uint64_t(begin), C.uint64_t(until), 0, 0); e != C.UC_ERR_OK {
 		return ucErr("emu_start", e)

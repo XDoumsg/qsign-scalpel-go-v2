@@ -42,6 +42,11 @@ These only emit when `QSIGN_TRACE_JSON` is set:
 | `QSIGN_TRACE_DETECTION_BUFFER_LIMIT=N` | Limit detection buffer trace count. |
 | `QSIGN_TRACE_MEMWATCH=addr:size,...` | Watch selected guest memory ranges. |
 | `QSIGN_TRACE_MEMWATCH_LIMIT=N` | Limit memory watch trace count. |
+| `QSIGN_TRACE_PATTERN=hex` | Watch Unicorn writes and scan writable guest memory after native operations for a byte pattern, for example `013500`. Requires `QSIGN_TRACE_JSON`. |
+| `QSIGN_TRACE_PATTERN_LIVE=0` | Disable live write hooks and only scan all writable regions after native operations. |
+| `QSIGN_TRACE_PATTERN_RANGE=start:end` | Restrict the live Unicorn write hook to an address range; checkpoint scans still cover all writable regions. |
+| `QSIGN_TRACE_PATTERN_LIMIT=N` | Limit pattern write/scan events (default `256`). |
+| `QSIGN_TRACE_PATTERN_CONTEXT=N` | Bytes emitted from each pattern hit (default `32`). |
 
 ## Verbose console logs
 

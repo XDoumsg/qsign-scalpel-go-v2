@@ -40,6 +40,7 @@ func isARM64STRB(raw []byte) bool {
 }
 
 func (r *QSecRuntime) InitFEKit() error {
+	defer r.beginMemoryPatternStage("init")()
 	if _, ok := r.Global.Get("fekit"); ok {
 		return nil
 	}
@@ -284,6 +285,7 @@ func (r *QSecRuntime) SetCmdWhiteListChangeCallback(proxyRef dvm.Ref) error {
 }
 
 func (r *QSecRuntime) Sign(req sign.Request) (*sign.Result, error) {
+	defer r.beginMemoryPatternStage("sign")()
 	r.Global.Set("call", "sign")
 	if _, err := r.Emu.RunThreadSlices(r.threadSlices(preSignThreadSlices)); err != nil {
 		return nil, err
@@ -322,6 +324,7 @@ func (r *QSecRuntime) Sign(req sign.Request) (*sign.Result, error) {
 }
 
 func (r *QSecRuntime) RequestToken() error {
+	defer r.beginMemoryPatternStage("request-token")()
 	if r == nil || r.Emu == nil {
 		return nil
 	}
@@ -351,6 +354,7 @@ func (r *QSecRuntime) InitSafeMode(safe bool) error {
 }
 
 func (r *QSecRuntime) Energy(req qq.EnergyRequest) ([]byte, error) {
+	defer r.beginMemoryPatternStage("energy")()
 	r.Global.Set("call", "energy")
 	ref := r.NewObjectRef("com/tencent/mobileqq/qsec/qsecdandelionsdk/Dandelion", nil, true)
 	ret, err := r.Emu.CallNativeInstance(
@@ -368,6 +372,7 @@ func (r *QSecRuntime) Energy(req qq.EnergyRequest) ([]byte, error) {
 }
 
 func (r *QSecRuntime) OnNativeReceive(cmd string, data []byte, callbackID int64) error {
+	defer r.beginMemoryPatternStage("native-receive")()
 	if r == nil || r.Emu == nil {
 		return nil
 	}
@@ -421,6 +426,7 @@ func (r *QSecRuntime) CmdWhiteList() ([]string, error) {
 }
 
 func (r *QSecRuntime) GetEst() ([]byte, error) {
+	defer r.beginMemoryPatternStage("get-est")()
 	contextRef := r.NewObjectRef("android/content/Context", nil, true)
 	ref := r.NewObjectRef("com/tencent/mobileqq/qsec/qsecest/QsecEst", nil, true)
 	ret, err := r.Emu.CallNativeInstance(

@@ -53,6 +53,38 @@ func TestNativeSo(t *testing.T) {
 	t.Logf("engine %s: add / fib / slen / sum_into / Replace all OK", e.Engine())
 }
 
+func TestHookMemWrite(t *testing.T) {
+	e, err := New(Config{SOPath: "../examples/native/native.so", AssetRoot: "../assets"})
+	if err != nil {
+		t.Fatalf("boot: %v", err)
+	}
+	defer e.Close()
+
+	out := e.Malloc(4)
+	var gotAddr uint64
+	var gotSize int
+	var gotValue int64
+	stop, err := e.HookMemWrite(out, out+4, func(_ *Hook, addr uint64, size int, value int64) {
+		gotAddr, gotSize, gotValue = addr, size, value
+	})
+	if e.Engine() != "unicorn" {
+		if err == nil {
+			t.Fatalf("expected memory write hooks to be unsupported on %s", e.Engine())
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if _, err := e.CallSymbol("sum_into", out, 20, 22); err != nil {
+		t.Fatal(err)
+	}
+	if gotAddr != out || gotSize != 4 || uint32(gotValue) != 42 {
+		t.Fatalf("write hook = addr 0x%x size %d value 0x%x, want addr 0x%x size 4 value 0x2a", gotAddr, gotSize, gotValue, out)
+	}
+}
+
 // TestSyscalls exercises the expanded syscall table end-to-end: native.so calls
 // bionic uname() and readlink(), which issue SYS_uname / SYS_readlinkat that the
 // kernel layer now services.

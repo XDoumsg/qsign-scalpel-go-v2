@@ -269,15 +269,11 @@ func (e *Emulator) HookRange(start, end uint64, fn func(h *Hook, addr uint64)) (
 
 // HookMemWrite installs a guest memory write hook over [start,end).
 func (e *Emulator) HookMemWrite(start, end uint64, fn func(h *Hook, addr uint64, size int, value int64)) (func(), error) {
-	h, err := e.be.HookMemInvalid(func(b emu.Backend, typ int, addr uint64, size int, value int64) bool {
-		if typ != 1 {
-			return false
-		}
+	h, err := e.be.HookMemWrite(start, end, func(b emu.Backend, addr uint64, size int, value int64) {
 		if addr < start || addr >= end {
-			return false
+			return
 		}
 		fn(&Hook{e}, addr, size, value)
-		return false
 	})
 	if err != nil {
 		return nil, err

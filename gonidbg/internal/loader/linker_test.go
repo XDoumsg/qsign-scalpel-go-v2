@@ -64,6 +64,9 @@ func (m *memBE) HookInterrupt(emu.InterruptHookFunc) (emu.HookHandle, error) { r
 func (m *memBE) HookMemInvalid(func(emu.Backend, int, uint64, int, int64) bool) (emu.HookHandle, error) {
 	return nil, nil
 }
+func (m *memBE) HookMemWrite(uint64, uint64, func(emu.Backend, uint64, int, int64)) (emu.HookHandle, error) {
+	return nil, nil
+}
 
 // A real AArch64 shared object bundled with the repo (AOSP bionic), so the
 // linker is exercised against genuine RELATIVE/JUMP_SLOT/GLOB_DAT relocations

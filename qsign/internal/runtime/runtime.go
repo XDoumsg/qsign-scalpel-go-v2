@@ -27,6 +27,7 @@ type QSecRuntime struct {
 	urandom *atomic.Bool
 	trace   *tracejson.Sink
 	slices  threadSlices
+	pattern *memoryPatternTrace
 }
 
 type RandomRead struct {

@@ -85,6 +85,7 @@ type Backend interface {
 	HookCode(start, end uint64, fn CodeHookFunc) (HookHandle, error)
 	HookInterrupt(fn InterruptHookFunc) (HookHandle, error)
 	HookMemInvalid(fn func(b Backend, typ int, addr uint64, size int, value int64) bool) (HookHandle, error)
+	HookMemWrite(start, end uint64, fn func(b Backend, addr uint64, size int, value int64)) (HookHandle, error)
 
 	// Execution
 	Start(begin, until uint64) error

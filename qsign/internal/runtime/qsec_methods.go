@@ -38,6 +38,7 @@ func throwMissingFilesystemEnvironment(path string, reason string) {
 }
 
 func (r *QSecRuntime) GetXwDebugID(uin string) ([]byte, error) {
+	defer r.beginMemoryPatternStage("get-xw-debug-id")()
 	ref := r.NewObjectRef("com/tencent/mobileqq/qsec/qsecurity/QSec", nil, true)
 	ret, err := r.Emu.CallNativeInstance(
 		ref,
@@ -53,6 +54,7 @@ func (r *QSecRuntime) GetXwDebugID(uin string) ([]byte, error) {
 }
 
 func (r *QSecRuntime) ByteData(req qq.ByteDataRequest) ([]byte, error) {
+	defer r.beginMemoryPatternStage("byte-data")()
 	contextRef := r.NewObjectRef("android/content/Context", nil, true)
 	if r.Emu.HasNativeMethod("com/tencent/mobileqq/qsec/qsecprotocol/ByteData", "getByte", "(Landroid/content/Context;Ljava/lang/Object;)[B") {
 		ref := r.NewObjectRef("com/tencent/mobileqq/qsec/qsecprotocol/ByteData", nil, true)

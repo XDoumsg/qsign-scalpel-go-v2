@@ -222,6 +222,10 @@ func New(opts Options) (*QSecRuntime, error) {
 	rt.installDetectionNativeTrace()
 	rt.installDetectionBufferTrace()
 	rt.installMemWatchTrace()
+	if err := rt.installMemoryPatternTrace(); err != nil {
+		_ = emu.Close()
+		return nil, err
+	}
 
 	return rt, nil
 }

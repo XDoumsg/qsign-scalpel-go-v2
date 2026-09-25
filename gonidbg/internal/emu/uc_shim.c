@@ -154,7 +154,7 @@ static bool mem_tramp(uc_engine *uc, uc_mem_type type, uint64_t addr, int size, 
 // ---- command model ---------------------------------------------------------
 enum {
 	OP_REGREAD=1, OP_REGWRITE, OP_MAP, OP_UNMAP, OP_PROTECT, OP_WRITE, OP_READ,
-	OP_START, OP_STOP, OP_HOOKCODE, OP_HOOKINTR, OP_HOOKMEM, OP_HOOKDEL, OP_FLUSH,
+	OP_START, OP_STOP, OP_HOOKCODE, OP_HOOKINTR, OP_HOOKMEM, OP_HOOKMEMWRITE, OP_HOOKDEL, OP_FLUSH,
 	OP_CTXALLOC, OP_CTXSAVE, OP_CTXRESTORE, OP_CTXFREE, OP_READGP, OP_QUIT
 };
 
@@ -210,6 +210,7 @@ static void ucs_dispatch(ucs_engine *e, ucs_cmd *c){
 	case OP_HOOKCODE: c->ret = P_hadd(uc,&hh,UC_HOOK_CODE,(void*)code_tramp,(void*)(uintptr_t)c->cbid,c->a0,c->a1); c->rval=(uint64_t)hh; break;
 	case OP_HOOKINTR: c->ret = P_hadd(uc,&hh,UC_HOOK_INTR,(void*)intr_tramp,(void*)(uintptr_t)c->cbid,(uint64_t)1,(uint64_t)0); c->rval=(uint64_t)hh; break;
 	case OP_HOOKMEM:  c->ret = P_hadd(uc,&hh,UC_HOOK_MEM_UNMAPPED|UC_HOOK_MEM_PROT,(void*)mem_tramp,(void*)(uintptr_t)c->cbid,(uint64_t)1,(uint64_t)0); c->rval=(uint64_t)hh; break;
+	case OP_HOOKMEMWRITE: c->ret = P_hadd(uc,&hh,UC_HOOK_MEM_WRITE,(void*)mem_tramp,(void*)(uintptr_t)c->cbid,c->a0,c->a1); c->rval=(uint64_t)hh; break;
 	case OP_HOOKDEL:  c->ret = P_hdel(uc, (uc_hook)c->a0); break;
 	case OP_FLUSH:    c->ret = P_ctl ? P_ctl(uc, UC_CTL_WRITE(UC_CTL_TB_FLUSH, 0)) : UC_ERR_OK; break;
 	case OP_CTXALLOC: {
@@ -384,6 +385,10 @@ uc_err ucs_hook_intr(ucs_engine *e, uint64_t *out, uint64_t cbid){
 }
 uc_err ucs_hook_mem_invalid(ucs_engine *e, uint64_t *out, uint64_t cbid){
 	ucs_cmd c; memset(&c,0,sizeof(c)); c.op=OP_HOOKMEM; c.cbid=cbid;
+	ucs_run(e,&c); if (out) *out=c.rval; return c.ret;
+}
+uc_err ucs_hook_mem_write(ucs_engine *e, uint64_t *out, uint64_t begin, uint64_t end, uint64_t cbid){
+	ucs_cmd c; memset(&c,0,sizeof(c)); c.op=OP_HOOKMEMWRITE; c.a0=begin; c.a1=end; c.cbid=cbid;
 	ucs_run(e,&c); if (out) *out=c.rval; return c.ret;
 }
 uc_err ucs_hook_del(ucs_engine *e, uint64_t hook){

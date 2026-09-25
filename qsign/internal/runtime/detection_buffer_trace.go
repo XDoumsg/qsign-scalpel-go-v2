@@ -233,6 +233,10 @@ func (r *QSecRuntime) Close() error {
 	if r == nil || r.Emu == nil {
 		return nil
 	}
+	if r.pattern != nil && r.pattern.stop != nil {
+		r.pattern.stop()
+		r.pattern.stop = nil
+	}
 	return r.Emu.Close()
 }
 
