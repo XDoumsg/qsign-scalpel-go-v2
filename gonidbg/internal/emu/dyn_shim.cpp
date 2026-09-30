@@ -368,6 +368,11 @@ A64::Jit *make_jit(Engine *e) {
 	e->config.silently_mirror_page_table = false; // out-of-range addr -> callback (correct)
 	e->config.absolute_offset_page_table = false; // host = ptbl[addr>>12] + (addr & 0xFFF)
 	e->config.detect_misaligned_access_via_page_table = 8 | 16 | 32 | 64 | 128;
+	// A single getSign runs well past the 2^32 instruction budget once every
+	// dispatcher return deducts its block length. Turning cycle counting off
+	// leaves the budget as a plain runaway guard instead of a limit the guest
+	// exhausts mid-call.
+	e->config.enable_cycle_counting = false;
 	e->config.only_detect_misalignment_via_page_table_on_page_boundary = true;
 	e->config.code_cache_size = code_cache_size();
 	return new A64::Jit(e->config);
@@ -503,6 +508,10 @@ int dyn_emu_start(dyn_engine *h, uint64_t begin, uint64_t until) {
 	uint64_t pc = e->jit->GetPC();
 	if (e->stop_requested) return DYN_OK;            // explicit stop (e.g. exit_group)
 	if (e->fault) return DYN_ERR_RUN;                // bad jump / interpreter fallback
+	// An instruction the arm64 backend cannot translate stops the run with the
+	// PC left on it and the jit state's stop flag set. Report it as a run error
+	// so the caller does not resume there and spin.
+	if (e->jit->StopRequested()) return DYN_ERR_RUN;
 	if (e->budget == 0 && pc != until) return DYN_ERR_RUN; // runaway guard
 	return DYN_OK;                                   // clean return to the sentinel
 }
