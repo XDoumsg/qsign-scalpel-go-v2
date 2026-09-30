@@ -9,8 +9,18 @@
 /qsign.zip
 *.log
 *.tmp
+*.o
 stats.sqlite*
 qsign/stats.sqlite*
+qsign/qsign-smoke
+
+# IDA / agent local products
+nativeless/
+.agent-teams/
+.dsh/
+
+# large local trace dumps (regenerate from the tracer)
+docs/gsign/evidence/*-full.txt
 
 # editor / OS
 .DS_Store

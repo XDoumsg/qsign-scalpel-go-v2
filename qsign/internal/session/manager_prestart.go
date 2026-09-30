@@ -1,7 +1,6 @@
 package session
 
 import (
-	"context"
 	"qsign/internal/config"
 	"qsign/internal/env"
 	"sort"
@@ -77,6 +76,10 @@ func (m *Manager) maintainPrestart(now time.Time) {
 	}
 	var expired []expiredPrestart
 	m.mu.Lock()
+	if m.closing {
+		m.mu.Unlock()
+		return
+	}
 	for version, pool := range m.prestart {
 		if pool == nil {
 			continue
@@ -90,6 +93,7 @@ func (m *Manager) maintainPrestart(now time.Time) {
 				expired = append(expired, expiredPrestart{version: version, entry: entry})
 				pool.expired++
 				pool.creating++
+				m.workers.Add(1)
 				continue
 			}
 			kept = append(kept, entry)
@@ -103,7 +107,7 @@ func (m *Manager) maintainPrestart(now time.Time) {
 		m.requestPrestartFill(version)
 	}
 	for _, item := range expired {
-		go m.replacePrestart(item.version, item.entry)
+		go func(version string, entry *sessionEntry) { defer m.workers.Done(); m.replacePrestart(version, entry) }(item.version, item.entry)
 	}
 }
 
@@ -113,7 +117,7 @@ func (m *Manager) requestPrestartFill(version string) {
 	}
 	m.mu.Lock()
 	pool := m.prestart[version]
-	if pool == nil {
+	if m.closing || pool == nil {
 		m.mu.Unlock()
 		return
 	}
@@ -123,29 +127,32 @@ func (m *Manager) requestPrestartFill(version string) {
 		return
 	}
 	pool.creating += missing
+	m.workers.Add(missing)
 	m.mu.Unlock()
 
 	for i := 0; i < missing; i++ {
-		go m.createPrestart(version)
+		go func() { defer m.workers.Done(); m.createPrestart(version) }()
 	}
 }
 
 func (m *Manager) createPrestart(version string) {
-	if gate := m.rotationGate; gate != nil {
-		gate <- struct{}{}
-		defer func() { <-gate }()
+	ctx := m.backgroundContext()
+	if err := m.acquireRotation(ctx); err != nil {
+		m.finishPrestartCreate(version, nil, err)
+		return
 	}
+	defer m.releaseRotation()
 	protocol, err := m.protocol(version)
 	if err != nil {
 		m.finishPrestartCreate(version, nil, err)
 		return
 	}
-	sess, err := m.newSession(context.Background(), m.sessionOptions(m.prestartEnv(protocol), protocol))
+	sess, err := m.newSession(ctx, m.sessionOptions(m.prestartEnv(protocol), protocol))
 	if err != nil {
 		m.finishPrestartCreate(version, nil, err)
 		return
 	}
-	if err := m.warmSession(context.Background(), sess, protocol); err != nil {
+	if err := m.warmSession(ctx, sess, protocol); err != nil {
 		_ = sess.Close()
 		m.finishPrestartCreate(version, nil, err)
 		return
@@ -154,21 +161,23 @@ func (m *Manager) createPrestart(version string) {
 }
 
 func (m *Manager) replacePrestart(version string, old *sessionEntry) {
-	if gate := m.rotationGate; gate != nil {
-		gate <- struct{}{}
-		defer func() { <-gate }()
+	ctx := m.backgroundContext()
+	if err := m.acquireRotation(ctx); err != nil {
+		m.finishPrestartReplace(version, old, nil, err)
+		return
 	}
+	defer m.releaseRotation()
 	protocol, err := m.protocol(version)
 	if err != nil {
 		m.finishPrestartReplace(version, old, nil, err)
 		return
 	}
-	sess, err := m.newSession(context.Background(), m.sessionOptions(m.prestartEnv(protocol), protocol))
+	sess, err := m.newSession(ctx, m.sessionOptions(m.prestartEnv(protocol), protocol))
 	if err != nil {
 		m.finishPrestartReplace(version, old, nil, err)
 		return
 	}
-	if err := m.warmSession(context.Background(), sess, protocol); err != nil {
+	if err := m.warmSession(ctx, sess, protocol); err != nil {
 		_ = sess.Close()
 		m.finishPrestartReplace(version, old, nil, err)
 		return
@@ -182,7 +191,7 @@ func (m *Manager) finishPrestartCreate(version string, sess *Session, err error)
 	pool := m.prestart[version]
 	if pool == nil {
 		if sess != nil {
-			go func() { _ = sess.Close() }()
+			_ = sess.Close()
 		}
 		return
 	}

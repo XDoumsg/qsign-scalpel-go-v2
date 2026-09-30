@@ -42,6 +42,7 @@ type Options struct {
 type Session struct {
 	Env           env.Data
 	Runtime       *runtime.QSecRuntime
+	remote        *processRuntime
 	signer        Signer
 	serial        chan struct{}
 	closed        atomic.Bool

@@ -31,7 +31,7 @@ func (m *Manager) reapIdleLoop(interval time.Duration) {
 }
 
 func (m *Manager) reapIdle(now time.Time) int {
-	if m == nil || m.idleTTL <= 0 {
+	if m == nil || (!useHypervisorWorker(m.engine) && m.idleTTL <= 0) {
 		return 0
 	}
 	var expired []*Session
@@ -42,7 +42,13 @@ func (m *Manager) reapIdle(now time.Time) int {
 			if entry == nil || entry.session == nil {
 				continue
 			}
-			if now.Sub(entry.lastUsed) >= m.idleTTL {
+			// HY workers own idle expiration. The parent only removes dead
+			// routes; a long-running request is not an idle session.
+			remove := now.Sub(entry.lastUsed) >= m.idleTTL
+			if useHypervisorWorker(m.engine) {
+				remove = entry.session.IsClosed()
+			}
+			if remove {
 				expired = append(expired, entry.session)
 				continue
 			}
@@ -107,6 +113,13 @@ func (m *Manager) deleteEnvForKeyLocked(k key) {
 	if m == nil || k.UIN == 0 {
 		return
 	}
+	if useHypervisorWorker(m.engine) {
+		for other, entries := range m.sessions {
+			if other.UIN == k.UIN && len(entries) > 0 {
+				return
+			}
+		}
+	}
 	delete(m.envByUIN, k.UIN)
 }
 
@@ -149,12 +162,26 @@ func (m *Manager) Close() error {
 		return nil
 	}
 	m.mu.Lock()
+	if m.closing {
+		done := m.closeDone
+		m.mu.Unlock()
+		if done != nil {
+			<-done
+		}
+		return m.closeErr
+	}
+	m.closing = true
+	if m.closeDone == nil {
+		m.closeDone = make(chan struct{})
+	}
+	if m.cancelLifecycle != nil {
+		m.cancelLifecycle()
+	}
 	sessions := m.sessions
 	m.sessions = make(map[key][]*sessionEntry)
 	m.next = make(map[key]int)
 	m.envByUIN = make(map[int64]env.Data)
 	m.replacing = make(map[key]*sessionReplacement)
-	m.rotationGate = nil
 	prestartSessions := m.closePrestartLocked()
 	stop, done, shouldWait := m.stopReaperLocked()
 	prestartStop, prestartDone, shouldWaitPrestart := m.stopPrestartLocked()
@@ -181,13 +208,23 @@ func (m *Manager) Close() error {
 			}
 		}
 	}
+	m.workers.Wait()
+	m.mu.Lock()
+	m.closeErr = firstErr
+	close(m.closeDone)
+	m.mu.Unlock()
 	return firstErr
 }
 
 func (m *Manager) sessionKey(envData env.Data, protocol config.Protocol) key {
-	return key{
+	k := key{
 		UIN:      envData.UIN,
 		ClientIP: envData.ClientIP,
 		Version:  protocol.Version,
 	}
+	if useHypervisorWorker(m.engine) {
+		k.AndroidID = envData.AndroidID
+		k.GUID = envData.GUID
+	}
+	return k
 }

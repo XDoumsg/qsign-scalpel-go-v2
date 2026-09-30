@@ -144,7 +144,7 @@ func sessionsFromEntries(entries []*sessionEntry) []*Session {
 
 func (m *Manager) pickLocked(k key, list []*sessionEntry) *Session {
 	index := 0
-	if m.cfg != nil && m.cfg.ShareToken {
+	if m.sharedPool() {
 		index = m.next[k] % len(list)
 		m.next[k] = (index + 1) % len(list)
 	}
@@ -179,7 +179,7 @@ func (m *Manager) pruneClosedLocked(k key) {
 }
 
 func (m *Manager) pickExpiredLocked(k key, envData env.Data, protocol config.Protocol) *Session {
-	if m == nil || m.maxAgeTTL <= 0 {
+	if m == nil || m.closing || useHypervisorWorker(m.engine) || m.maxAgeTTL <= 0 {
 		return nil
 	}
 	list := m.sessions[k]
@@ -211,7 +211,11 @@ func (m *Manager) pickExpiredLocked(k key, envData env.Data, protocol config.Pro
 			index: i,
 			old:   entry.session,
 		}
-		go m.replaceExpiredSession(k, envData, protocol, m.replacing[k])
+		m.workers.Add(1)
+		go func(repl *sessionReplacement) {
+			defer m.workers.Done()
+			m.replaceExpiredSession(k, envData, protocol, repl)
+		}(m.replacing[k])
 		return entry.session
 	}
 	return nil
@@ -219,11 +223,12 @@ func (m *Manager) pickExpiredLocked(k key, envData env.Data, protocol config.Pro
 
 func (m *Manager) replaceExpiredSession(k key, envData env.Data, protocol config.Protocol, repl *sessionReplacement) {
 	defer close(repl.done)
-	if gate := m.rotationGate; gate != nil {
-		gate <- struct{}{}
-		defer func() { <-gate }()
+	ctx := m.backgroundContext()
+	if err := m.acquireRotation(ctx); err != nil {
+		return
 	}
-	newSession, err := m.newSession(context.Background(), m.sessionOptions(envData, protocol))
+	defer m.releaseRotation()
+	newSession, err := m.newSession(ctx, m.sessionOptions(envData, protocol))
 	if err != nil {
 		m.mu.Lock()
 		if m.replacing[k] == repl {
@@ -235,7 +240,7 @@ func (m *Manager) replaceExpiredSession(k key, envData env.Data, protocol config
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.replacing[k] != repl {
+	if m.closing || m.replacing[k] != repl {
 		_ = newSession.Close()
 		return
 	}
@@ -260,7 +265,9 @@ func (m *Manager) replaceExpiredSession(k key, envData env.Data, protocol config
 	if m.next[k] >= len(list) {
 		m.next[k] = 0
 	}
+	m.workers.Add(1)
 	go func(sess *Session) {
+		defer m.workers.Done()
 		_ = sess.Close()
 	}(oldSession)
 }
@@ -280,10 +287,20 @@ func (m *Manager) ensureSessionCapacity(needed int) error {
 	skipped := make(map[*Session]bool)
 	for {
 		m.mu.Lock()
+		if m.closing {
+			m.mu.Unlock()
+			return ErrClosed
+		}
 		if m.totalSessionCountLocked()+m.pendingSessions+needed <= m.maxSession {
 			m.pendingSessions += needed
 			m.mu.Unlock()
 			return nil
+		}
+		// Bound HY workers carry device state; capacity pressure must not
+		// silently evict that state or temporarily unbind a busy worker.
+		if useHypervisorWorker(m.engine) {
+			m.mu.Unlock()
+			return fmt.Errorf("session limit reached")
 		}
 		candidate, ok := m.popOldestSessionCandidateLocked(skipped)
 		m.mu.Unlock()
@@ -292,6 +309,9 @@ func (m *Manager) ensureSessionCapacity(needed int) error {
 		}
 		closed, err := candidate.entry.session.CloseIfIdle()
 		if err != nil {
+			m.mu.Lock()
+			m.restoreSessionCandidateLocked(candidate)
+			m.mu.Unlock()
 			return err
 		}
 		if closed {
@@ -373,6 +393,10 @@ func (m *Manager) restoreSessionCandidateLocked(candidate *evictionCandidate) {
 		if candidate != nil {
 			m.cleanupEmptyKeyLocked(candidate.key)
 		}
+		return
+	}
+	if m.closing {
+		_ = candidate.entry.session.Close()
 		return
 	}
 	list := m.sessions[candidate.key]

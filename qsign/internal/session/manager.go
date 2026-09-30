@@ -51,6 +51,13 @@ type Manager struct {
 	prestartStopped bool
 	pendingSessions int
 
+	lifecycleCtx    context.Context
+	cancelLifecycle context.CancelFunc
+	closing         bool
+	closeDone       chan struct{}
+	closeErr        error
+	workers         sync.WaitGroup
+
 	newSession func(context.Context, Options) (*Session, error)
 }
 
@@ -132,6 +139,7 @@ type PoolStatus struct {
 }
 
 type SessionStatus struct {
+	WorkerPID           int    `json:"worker_pid,omitempty"`
 	Index               int    `json:"index"`
 	UIN                 int64  `json:"uin"`
 	Version             string `json:"version"`

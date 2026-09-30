@@ -24,7 +24,7 @@ import (
 const (
 	fiberStackSize = 0x100000 // 1 MiB guest stack per fiber
 	fiberSliceCap  = 20000    // serviced syscalls per slice before preemption
-	fiberMaxSlices = 80       // cap total slices per fiber (bounds daemon loops)
+	fiberMaxSlices = 80       // cap slices per fiber per scheduling pass
 	// Watchdog loops that repeatedly nanosleep can otherwise dominate the
 	// cooperative scheduler before the detector thread reaches its proc probes.
 	fiberSleepParkThreshold = 4
@@ -183,19 +183,22 @@ func (e *Emulator) RunThreads() (int, error) {
 	}()
 
 	ran := 0
+	// Bound this scheduling pass, not the lifetime of a guest thread. Native
+	// workers survive many signatures and must retain their saved context.
+	slicesThisPass := make(map[*fiber]int)
 	for round := 0; round < schedMaxRounds; round++ {
 		progressed := false
 		for _, f := range e.fibers {
 			if f.state != fsRunnable {
 				continue
 			}
-			if f.slices >= fiberMaxSlices {
-				e.parkFiber(f)
+			if slicesThisPass[f] >= fiberMaxSlices {
 				continue
 			}
 			if err := e.runFiberSlice(f); err != nil {
 				return ran, err
 			}
+			slicesThisPass[f]++
 			ran++
 			progressed = true
 		}

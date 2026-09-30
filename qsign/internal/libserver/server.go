@@ -28,12 +28,13 @@ type Options struct {
 }
 
 type Instance struct {
-	server  *http.Server
-	manager *session.Manager
-	stats   *stats.Collector
-	done    chan error
-	addr    string
-	once    sync.Once
+	server   *http.Server
+	manager  *session.Manager
+	stats    *stats.Collector
+	done     chan struct{}
+	serveErr error
+	addr     string
+	once     sync.Once
 }
 
 func Start(opts Options) (*Instance, error) {
@@ -108,7 +109,7 @@ func Start(opts Options) (*Instance, error) {
 		server:  &http.Server{Handler: handler},
 		manager: manager,
 		stats:   statsCollector,
-		done:    make(chan error, 1),
+		done:    make(chan struct{}),
 		addr:    ln.Addr().String(),
 	}
 	go func() {
@@ -116,7 +117,8 @@ func Start(opts Options) (*Instance, error) {
 		if err == http.ErrServerClosed {
 			err = nil
 		}
-		inst.done <- err
+		inst.serveErr = err
+		close(inst.done)
 	}()
 	return inst, nil
 }
@@ -132,7 +134,8 @@ func (i *Instance) Wait() error {
 	if i == nil {
 		return nil
 	}
-	return <-i.done
+	<-i.done
+	return i.serveErr
 }
 
 func (i *Instance) Stop(ctx context.Context) error {
@@ -156,9 +159,9 @@ func (i *Instance) Stop(ctx context.Context) error {
 			}
 		}
 		select {
-		case serveErr := <-i.done:
+		case <-i.done:
 			if err == nil {
-				err = serveErr
+				err = i.serveErr
 			}
 		case <-ctx.Done():
 			if err == nil {

@@ -21,7 +21,9 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	if opts.Config == nil {
 		return nil, fmt.Errorf("manager config is required")
 	}
+	lifetime, cancel := context.WithCancel(context.Background())
 	m := &Manager{
+		lifecycleCtx: lifetime, cancelLifecycle: cancel, closeDone: make(chan struct{}),
 		repoRoot:     opts.RepoRoot,
 		cfg:          opts.Config,
 		engine:       opts.Engine,
@@ -79,6 +81,10 @@ func (m *Manager) Register(ctx context.Context, envData env.Data, version string
 	envData.Protocol = protocol
 
 	m.mu.Lock()
+	if m.closing {
+		m.mu.Unlock()
+		return nil, ErrClosed
+	}
 	m.envByUIN[envData.UIN] = envData
 	m.mu.Unlock()
 
@@ -130,6 +136,10 @@ func (m *Manager) Fetch(ctx context.Context, envData env.Data, version string) (
 		registered.ClientIP = envData.ClientIP
 	}
 	m.mu.Lock()
+	if m.closing {
+		m.mu.Unlock()
+		return nil, ErrClosed
+	}
 	m.envByUIN[envData.UIN] = registered
 	m.mu.Unlock()
 	return m.Get(ctx, registered, version)
@@ -139,6 +149,11 @@ func (m *Manager) Get(ctx context.Context, envData env.Data, version string) (*S
 	if m == nil {
 		return nil, fmt.Errorf("manager is nil")
 	}
+	ctx, finish, err := m.beginOperation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 	if version == "" {
 		version = envData.Version()
 	}
@@ -148,12 +163,19 @@ func (m *Manager) Get(ctx context.Context, envData env.Data, version string) (*S
 	}
 	envData.Protocol = protocol
 	k := m.sessionKey(envData, protocol)
+	if useHypervisorWorker(m.engine) {
+		return m.getSticky(ctx, envData, protocol, k)
+	}
 
 	m.mu.Lock()
+	if m.closing {
+		m.mu.Unlock()
+		return nil, ErrClosed
+	}
 	m.pruneClosedLocked(k)
 	if sess := m.pickExpiredLocked(k, envData, protocol); sess != nil {
 		m.mu.Unlock()
-		if m.cfg.ShareToken {
+		if m.sharedPool() {
 			if err := sess.SetEnv(ctx, envData); err != nil {
 				return nil, err
 			}
@@ -163,14 +185,14 @@ func (m *Manager) Get(ctx context.Context, envData env.Data, version string) (*S
 	if list := m.sessions[k]; len(list) > 0 {
 		sess := m.pickLocked(k, list)
 		m.mu.Unlock()
-		if m.cfg.ShareToken {
+		if m.sharedPool() {
 			if err := sess.SetEnv(ctx, envData); err != nil {
 				return nil, err
 			}
 		}
 		return sess, nil
 	}
-	if m.maxSession <= 0 || m.totalSessionCountLocked() < m.maxSession {
+	if !useHypervisorWorker(m.engine) && (m.maxSession <= 0 || m.totalSessionCountLocked() < m.maxSession) {
 		if sess := m.popPrestartLocked(protocol.Version); sess != nil {
 			now := time.Now()
 			m.sessions[k] = []*sessionEntry{{session: sess, createdAt: now, lastUsed: now, useCount: 1}}
@@ -210,7 +232,7 @@ func (m *Manager) Get(ctx context.Context, envData env.Data, version string) (*S
 	m.mu.Unlock()
 
 	target := 1
-	if m.cfg.ShareToken && protocol.Count > 1 {
+	if m.sharedPool() && protocol.Count > 1 {
 		target = protocol.Count
 	}
 	if err := m.ensureSessionCapacity(target); err != nil {
@@ -226,6 +248,14 @@ func (m *Manager) Get(ctx context.Context, envData env.Data, version string) (*S
 
 	m.mu.Lock()
 	m.releaseSessionCapacityLocked(target)
+	if m.closing {
+		m.mu.Unlock()
+		for _, candidate := range created {
+			_ = candidate.Close()
+		}
+		m.finishCreate(k, call, nil, ErrClosed)
+		return nil, ErrClosed
+	}
 	if list := m.sessions[k]; len(list) > 0 {
 		delete(m.creating, k)
 		for _, candidate := range created {
@@ -235,7 +265,7 @@ func (m *Manager) Get(ctx context.Context, envData env.Data, version string) (*S
 		m.mu.Unlock()
 		call.sessions = sessionsFromEntries(list)
 		close(call.done)
-		if m.cfg.ShareToken {
+		if m.sharedPool() {
 			if err := existing.SetEnv(ctx, envData); err != nil {
 				return nil, err
 			}
@@ -244,7 +274,7 @@ func (m *Manager) Get(ctx context.Context, envData env.Data, version string) (*S
 	}
 	m.sessions[k] = entriesForSessions(created, time.Now())
 	delete(m.creating, k)
-	if m.cfg.ShareToken {
+	if m.sharedPool() {
 		m.next[k] = 1 % len(created)
 	}
 	m.mu.Unlock()
@@ -257,6 +287,11 @@ func (m *Manager) AddWorker(ctx context.Context, version string, count int) (int
 	if m == nil {
 		return 0, fmt.Errorf("manager is nil")
 	}
+	ctx, finish, err := m.beginOperation(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer finish()
 	if count < 1 {
 		return 0, fmt.Errorf("worker count must be positive")
 	}
@@ -283,7 +318,25 @@ func (m *Manager) AddWorker(ctx context.Context, version string, count int) (int
 	}
 	m.mu.Lock()
 	m.releaseSessionCapacityLocked(count)
+	if m.closing {
+		m.mu.Unlock()
+		for _, sess := range created {
+			_ = sess.Close()
+		}
+		return 0, ErrClosed
+	}
 	entries := entriesForSessions(created, time.Now())
+	if useHypervisorWorker(m.engine) {
+		pool := m.prestart[protocol.Version]
+		if pool == nil {
+			pool = &prestartPool{version: protocol.Version}
+			m.prestart[protocol.Version] = pool
+		}
+		pool.ready = append(pool.ready, entries...)
+		total := len(pool.ready)
+		m.mu.Unlock()
+		return total, nil
+	}
 	m.sessions[k] = append(m.sessions[k], entries...)
 	total := len(m.sessions[k])
 	if _, ok := m.next[k]; !ok && total > 0 {
@@ -294,6 +347,17 @@ func (m *Manager) AddWorker(ctx context.Context, version string, count int) (int
 }
 
 func (m *Manager) Init(ctx context.Context, version string) (int, error) {
+	if m != nil && useHypervisorWorker(m.engine) {
+		protocol, err := m.protocol(version)
+		if err != nil {
+			return 0, err
+		}
+		count, err := m.WorkerCount(protocol.Version)
+		if err != nil || count > 0 {
+			return count, err
+		}
+		return m.AddWorker(ctx, protocol.Version, maxInt(protocol.Count, 1))
+	}
 	protocol, err := m.protocol(version)
 	if err != nil {
 		return 0, err
@@ -375,6 +439,18 @@ func (m *Manager) WorkerCount(version string) (int, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if useHypervisorWorker(m.engine) {
+		count := 0
+		for k, list := range m.sessions {
+			if k.Version == protocol.Version {
+				count += len(list)
+			}
+		}
+		if pool := m.prestart[protocol.Version]; pool != nil {
+			count += len(pool.ready)
+		}
+		return count, nil
+	}
 	return len(m.sessions[key{Version: protocol.Version}]), nil
 }
 
@@ -390,7 +466,7 @@ func (m *Manager) Status() Status {
 		RotationConcurrencyLimit: cap(m.rotationGate),
 	}
 	if m.cfg != nil {
-		st.ShareToken = m.cfg.ShareToken
+		st.ShareToken = m.sharedPool()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -462,6 +538,7 @@ func (m *Manager) Status() Status {
 					}
 				}
 				if entry.session != nil {
+					ss.WorkerPID = entry.session.WorkerPID()
 					ss.Busy = entry.session.IsBusy()
 					ss.Closed = entry.session.IsClosed()
 					if exec, ok := entry.session.LastExecution(); ok {

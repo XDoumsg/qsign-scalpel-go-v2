@@ -42,6 +42,9 @@ func New(ctx context.Context, opts Options) (*Session, error) {
 		return nil, ctx.Err()
 	default:
 	}
+	if useHypervisorWorker(opts.Engine) && !hypervisorWorkerChild {
+		return newRemoteSession(ctx, opts)
+	}
 	rt, err := runtime.New(runtime.Options{
 		RepoRoot:   opts.RepoRoot,
 		Config:     opts.Config,
@@ -82,6 +85,9 @@ func (s *Session) Sign(ctx context.Context, req sign.Request) (*sign.Result, err
 			var err error
 			result, err = s.signer(ctx, RequestWithDefaults(s.Env, req))
 			return err
+		}
+		if s.remote != nil {
+			return s.remoteCall(ctx, "Sign", RequestWithDefaults(s.Env, req), &result)
 		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
@@ -141,12 +147,19 @@ func (s *Session) SetEnv(ctx context.Context, envData env.Data) error {
 		if sameEnv(s.Env, envData) {
 			return nil
 		}
-		s.Env = envData
+		if s.remote != nil {
+			if err := s.remoteCall(ctx, "SetEnv", envData, nil); err != nil {
+				return err
+			}
+			s.Env = envData
+			return nil
+		}
 		if s.Runtime != nil {
 			if err := s.Runtime.ChangeUin(envData); err != nil {
 				return err
 			}
 		}
+		s.Env = envData
 		return nil
 	})
 }
@@ -165,6 +178,9 @@ func (s *Session) Energy(ctx context.Context, req qq.EnergyRequest) ([]byte, err
 	started := time.Now()
 	var result []byte
 	err := s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "Energy", req, &result)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -182,6 +198,9 @@ func (s *Session) Energy(ctx context.Context, req qq.EnergyRequest) ([]byte, err
 
 func (s *Session) RequestToken(ctx context.Context) error {
 	return s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "RequestToken", nil, nil)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -191,6 +210,9 @@ func (s *Session) RequestToken(ctx context.Context) error {
 
 func (s *Session) InitSafeMode(ctx context.Context, safe bool) error {
 	return s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "InitSafeMode", safe, nil)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -200,6 +222,9 @@ func (s *Session) InitSafeMode(ctx context.Context, safe bool) error {
 
 func (s *Session) DispatchEvent(ctx context.Context, cmd string, uin string) error {
 	return s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "DispatchEvent", struct{ Cmd, UIN string }{cmd, uin}, nil)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -209,6 +234,9 @@ func (s *Session) DispatchEvent(ctx context.Context, cmd string, uin string) err
 
 func (s *Session) SetChannelProxy(ctx context.Context) error {
 	return s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "SetChannelProxy", nil, nil)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -218,6 +246,9 @@ func (s *Session) SetChannelProxy(ctx context.Context) error {
 
 func (s *Session) SetCmdWhiteListChangeCallback(ctx context.Context) error {
 	return s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "SetCmdWhiteListChangeCallback", nil, nil)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -227,6 +258,9 @@ func (s *Session) SetCmdWhiteListChangeCallback(ctx context.Context) error {
 
 func (s *Session) InitDtnLog(ctx context.Context) error {
 	return s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "InitDtnLog", nil, nil)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -236,6 +270,9 @@ func (s *Session) InitDtnLog(ctx context.Context) error {
 
 func (s *Session) InitDtnContext(ctx context.Context) error {
 	return s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "InitDtnContext", nil, nil)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -245,6 +282,9 @@ func (s *Session) InitDtnContext(ctx context.Context) error {
 
 func (s *Session) InitDtnUin(ctx context.Context, uin string) error {
 	return s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "InitDtnUin", uin, nil)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -254,6 +294,9 @@ func (s *Session) InitDtnUin(ctx context.Context, uin string) error {
 
 func (s *Session) QSecDoSomething(ctx context.Context) error {
 	return s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "QSecDoSomething", nil, nil)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -263,6 +306,9 @@ func (s *Session) QSecDoSomething(ctx context.Context) error {
 
 func (s *Session) InitReport(ctx context.Context) error {
 	return s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "InitReport", nil, nil)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -272,6 +318,13 @@ func (s *Session) InitReport(ctx context.Context) error {
 
 func (s *Session) OnNativeReceive(ctx context.Context, cmd string, data []byte, callbackID int64) error {
 	return s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "OnNativeReceive", struct {
+				Cmd        string
+				Data       []byte
+				CallbackID int64
+			}{cmd, data, callbackID}, nil)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -283,6 +336,9 @@ func (s *Session) CmdWhiteList(ctx context.Context) ([]string, error) {
 	started := time.Now()
 	var result []string
 	err := s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "CmdWhiteList", nil, &result)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -302,6 +358,9 @@ func (s *Session) GetEst(ctx context.Context) ([]byte, error) {
 	started := time.Now()
 	var result []byte
 	err := s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "GetEst", nil, &result)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -320,6 +379,9 @@ func (s *Session) GetEst(ctx context.Context) ([]byte, error) {
 func (s *Session) EstInfo(ctx context.Context) (string, error) {
 	var result string
 	err := s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "EstInfo", nil, &result)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -337,6 +399,9 @@ func (s *Session) GetXwDebugID(ctx context.Context, uin string) ([]byte, error) 
 	started := time.Now()
 	var result []byte
 	err := s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "GetXwDebugID", uin, &result)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -356,6 +421,9 @@ func (s *Session) ByteData(ctx context.Context, req qq.ByteDataRequest) ([]byte,
 	started := time.Now()
 	var result []byte
 	err := s.withSerial(ctx, func() error {
+		if s.remote != nil {
+			return s.remoteCall(ctx, "ByteData", byteDataWithDefaults(s.Env, req), &result)
+		}
 		if s.Runtime == nil {
 			return fmt.Errorf("session runtime is nil")
 		}
@@ -372,6 +440,11 @@ func (s *Session) ByteData(ctx context.Context, req qq.ByteDataRequest) ([]byte,
 }
 
 func (s *Session) Packets() []channel.SsoPacket {
+	if s != nil && s.remote != nil {
+		var out []channel.SsoPacket
+		_ = s.remoteState("Packets", nil, &out)
+		return out
+	}
 	if s == nil || s.Runtime == nil || s.Runtime.Global == nil {
 		return nil
 	}
@@ -382,6 +455,10 @@ func (s *Session) Packets() []channel.SsoPacket {
 }
 
 func (s *Session) ClearPackets() {
+	if s != nil && s.remote != nil {
+		_ = s.remoteState("ClearPackets", nil, nil)
+		return
+	}
 	if s == nil || s.Runtime == nil || s.Runtime.Global == nil {
 		return
 	}
@@ -389,6 +466,10 @@ func (s *Session) ClearPackets() {
 }
 
 func (s *Session) SetPackets(packets []channel.SsoPacket) {
+	if s != nil && s.remote != nil {
+		_ = s.remoteState("SetPackets", packets, nil)
+		return
+	}
 	if s == nil || s.Runtime == nil || s.Runtime.Global == nil {
 		return
 	}
@@ -396,6 +477,9 @@ func (s *Session) SetPackets(packets []channel.SsoPacket) {
 }
 
 func (s *Session) Globals() map[string]any {
+	if s != nil && s.remote != nil {
+		return s.remoteGlobals()
+	}
 	if s == nil || s.Runtime == nil || s.Runtime.Global == nil {
 		return nil
 	}
@@ -403,6 +487,10 @@ func (s *Session) Globals() map[string]any {
 }
 
 func (s *Session) GlobalValue(key string) (any, bool) {
+	if s != nil && s.remote != nil {
+		v, ok := s.remoteGlobals()[key]
+		return v, ok
+	}
 	if s == nil || s.Runtime == nil || s.Runtime.Global == nil {
 		return nil, false
 	}

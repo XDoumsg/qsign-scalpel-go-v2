@@ -78,6 +78,10 @@ func (s *Session) abandonAfter(done <-chan error) {
 	if s == nil || !s.closed.CompareAndSwap(false, true) {
 		return
 	}
+	if s.remote != nil {
+		_ = s.closeRuntime()
+		return
+	}
 	go func() {
 		<-done
 		_ = s.closeRuntime()
@@ -95,6 +99,9 @@ func (s *Session) closeRuntime() error {
 	if s == nil || !s.runtimeClosed.CompareAndSwap(false, true) {
 		return nil
 	}
+	if s.remote != nil {
+		return s.remote.Close()
+	}
 	if s.Runtime == nil {
 		return nil
 	}
@@ -102,7 +109,7 @@ func (s *Session) closeRuntime() error {
 }
 
 func (s *Session) IsClosed() bool {
-	return s == nil || s.closed.Load()
+	return s == nil || s.closed.Load() || (s.remote != nil && s.remote.Dead())
 }
 
 func (s *Session) acquire(ctx context.Context) error {
