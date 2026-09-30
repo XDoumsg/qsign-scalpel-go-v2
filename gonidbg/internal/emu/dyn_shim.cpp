@@ -511,7 +511,25 @@ int dyn_emu_start(dyn_engine *h, uint64_t begin, uint64_t until) {
 	// An instruction the arm64 backend cannot translate stops the run with the
 	// PC left on it and the jit state's stop flag set. Report it as a run error
 	// so the caller does not resume there and spin.
+	//
+	// StopRequested() is arm64-backend-only: the x64 backend has no interpreter
+	// term, it routes untranslatable instructions through the InterpreterFallback
+	// callback, which is reported through e->fault above.
+	//
+	// Gate on the *host* backend, and additionally on the symbol actually being
+	// visible, because upstream dynarmic headers predating the arm64 stop-flag
+	// patch (or a stale system-wide install shadowing our vendored one) declare
+	// no StopRequested() at all. Without the has_include probe such a mismatch
+	// surfaces as an opaque "no member named 'StopRequested'" compile error.
+#if defined(__aarch64__) || defined(_M_ARM64)
+#    if defined(__has_include)
+#        if __has_include("dynarmic/backend/arm64/a64_interface.cpp")
 	if (e->jit->StopRequested()) return DYN_ERR_RUN;
+#        endif
+#    else
+	if (e->jit->StopRequested()) return DYN_ERR_RUN;
+#    endif
+#endif
 	if (e->budget == 0 && pc != until) return DYN_ERR_RUN; // runaway guard
 	return DYN_OK;                                   // clean return to the sentinel
 }

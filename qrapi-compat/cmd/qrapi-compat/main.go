@@ -28,7 +28,7 @@ func main() {
 	embedded := flag.Bool("embedded-qsign", envBoolDefault("QRAPI_COMPAT_EMBEDDED_QSIGN", true), "embed qsign handler instead of calling an external upstream")
 	configPath := flag.String("config", envDefault("QRAPI_COMPAT_QSIGN_CONFIG", defaultConfigPath()), "qsign config.json path for embedded mode")
 	repoRoot := flag.String("repo-root", envDefault("QRAPI_COMPAT_QSIGN_REPO_ROOT", defaultRepoRoot()), "repository root for embedded qsign mode")
-	engine := flag.String("engine", envDefault("QRAPI_COMPAT_QSIGN_ENGINE", "unicorn"), "qsign engine for embedded mode")
+	engine := flag.String("engine", envDefault("QRAPI_COMPAT_QSIGN_ENGINE", "unicorn"), "qsign engine for embedded mode: unicorn, dynarmic, hypervisor, or kvm (Linux ARM64; requires a kvm build)")
 	portDefaultVersionsRaw := flag.String("port-default-versions", envDefault("QRAPI_COMPAT_PORT_DEFAULT_VERSIONS", ""), "comma-separated port fallback qsign versions, for example 8090=9.1.55,8091=8.9.68")
 	flag.Parse()
 

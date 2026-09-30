@@ -1,4 +1,4 @@
-//go:build hypervisor || dynarmic || unicorn
+//go:build hypervisor || dynarmic || unicorn || kvm
 
 // hvmem: differential memory-path test. The sign path drives MemWrite in small
 // pieces (sysRead writes file chunks; readCStr walks one byte at a time), so
@@ -22,7 +22,7 @@ const (
 )
 
 func main() {
-	engine := flag.String("engine", "", "CPU engine")
+	engine := flag.String("engine", "", "CPU engine: unicorn | dynarmic | hypervisor | kvm (Linux ARM64; default: auto / $GONIDBG_ENGINE)")
 	flag.Parse()
 	fmt.Printf("engines: %s\n", strings.Join(emu.Available(), ", "))
 	be, err := emu.NewNamed(*engine)

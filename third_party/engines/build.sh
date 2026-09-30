@@ -129,10 +129,16 @@ target_vendor() {
 
 target_build() {
   local engine="$1"
+  # Key the CMake build tree by target. The native target must NOT reuse the
+  # bare <build>/<engine> path when a cross target would nest under it
+  # (<build>/<engine>/<target>): the cross configure caches
+  # CMAKE_SYSTEM_NAME=Linux (and other host settings) there, and a later native
+  # build would inherit that stale cache and link with Linux-only flags such as
+  # -Wl,-soname, which Apple's linker rejects.
   if [ -n "$VENDOR_SUFFIX" ]; then
     printf '%s/%s%s' "$BUILD" "$engine" "$VENDOR_SUFFIX"
   else
-    printf '%s/%s' "$BUILD" "$engine"
+    printf '%s/%s-native' "$BUILD" "$engine"
   fi
 }
 

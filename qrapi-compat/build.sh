@@ -7,6 +7,9 @@ TARGET="${TARGET:-native}"
 OUT="${OUT:-bin}"
 WITH_DYNARMIC="${WITH_DYNARMIC:-1}"
 WITH_UNICORN="${WITH_UNICORN:-1}"
+# KVM is opt-in and requires a Linux ARM64 host with usable /dev/kvm at runtime.
+# KVM-only: TARGET=linux-arm64 WITH_UNICORN=0 WITH_DYNARMIC=0 WITH_KVM=1
+WITH_KVM="${WITH_KVM:-0}"
 ENGINE_TAGS="${ENGINE_TAGS:-unicorn}"
 GO_LDFLAGS="${GO_LDFLAGS:--s -w}"
 export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$ROOT/.zig-cache/global}"
@@ -88,6 +91,11 @@ case "$TARGET" in
     exit 1
     ;;
 esac
+
+if [ "$WITH_KVM" = "1" ] && { [ "$GOOS_VALUE" != "linux" ] || [ "$GOARCH_VALUE" != "arm64" ]; }; then
+  echo "[error] WITH_KVM=1 requires linux-arm64 (resolved target: $GOOS_VALUE/$GOARCH_VALUE)" >&2
+  exit 1
+fi
 
 ZFLAG=""
 if [ -n "$ZIG_TARGET_VALUE" ]; then
@@ -209,8 +217,11 @@ if [ "$WITH_DYNARMIC" = "1" ]; then
   fi
 fi
 
+if [ "$WITH_KVM" = "1" ]; then
+  TAGS="${TAGS:+$TAGS }kvm"
+fi
 if [ -z "$TAGS" ]; then
-  echo "[error] no engine selected; set WITH_UNICORN=1 and/or WITH_DYNARMIC=1"
+  echo "[error] no engine selected; set WITH_UNICORN=1, WITH_DYNARMIC=1, or WITH_KVM=1 (linux-arm64 only)"
   exit 1
 fi
 
@@ -223,6 +234,10 @@ if [ "$WITH_UNICORN" = "1" ] && [[ ",$BUILD_TAGS," != *",unicorn,"* ]]; then
 fi
 if [ "$WITH_DYNARMIC" = "1" ] && [[ ",$BUILD_TAGS," != *",dynarmic,"* ]]; then
   echo "[error] built binary is missing dynarmic tag: $BUILD_TAGS"
+  exit 1
+fi
+if [ "$WITH_KVM" = "1" ] && [[ ",$BUILD_TAGS," != *",kvm,"* ]]; then
+  echo "[error] built binary is missing kvm tag: $BUILD_TAGS"
   exit 1
 fi
 echo "[ok] built $OUT/qrapi-compat$EXE"

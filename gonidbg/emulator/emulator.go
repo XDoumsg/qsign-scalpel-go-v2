@@ -39,7 +39,8 @@ type Config struct {
 	ResolveRandomDevices bool
 	Trace                func(source string, event string, fields map[string]any)
 	DirResolver          func(path string) ([]DirEntry, bool, error)
-	// Engine selects the CPU backend: "unicorn" | "dynarmic" | "" (auto /
+	// Engine selects a compiled CPU backend: "unicorn", "dynarmic", "hypervisor",
+	// "kvm" (Linux ARM64), or "" (auto /
 	// $GONIDBG_ENGINE / first compiled in).
 	Engine string
 	// PropertyProvider, if set, answers the loaded .so's __system_property_get(key)
@@ -94,7 +95,7 @@ type DirEntry struct {
 
 type Emulator struct {
 	cfg    Config
-	engine string // resolved CPU engine name ("unicorn" / "dynarmic")
+	engine string // resolved CPU engine name
 	be     emu.Backend
 	mem    *memory.Space
 	vm     *dvm.VM

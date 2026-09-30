@@ -18,7 +18,7 @@ func main() {
 	configPath := flag.String("config", defaultConfig, "path to qsign config.json")
 	repoRoot := flag.String("repo-root", "..", "repository root used to resolve qsign library paths")
 	addr := flag.String("addr", "", "listen address, default config server host:port")
-	engine := flag.String("engine", "unicorn", "emulation engine")
+	engine := flag.String("engine", "unicorn", "emulation engine: unicorn, dynarmic, hypervisor, or kvm (Linux ARM64; requires a kvm build)")
 	flag.Parse()
 
 	inst, err := libserver.Start(libserver.Options{

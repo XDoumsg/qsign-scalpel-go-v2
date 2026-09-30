@@ -1,7 +1,7 @@
-//go:build unicorn || dynarmic || hypervisor
+//go:build unicorn || dynarmic || hypervisor || kvm
 
 // bsmoke: exercises the real emu.Backend end-to-end on whichever engine is
-// compiled in (unicorn or dynarmic; pick with -engine / $GONIDBG_ENGINE).
+// compiled in (pick with -engine / $GONIDBG_ENGINE).
 // Guest program: `svc #0 ; add x0,x0,#1`. The interrupt hook (a Go callback)
 // does the thing that crashed naive attempts on Windows: maps a FRESH guest
 // region and reads/writes it. If x0==16 and the readback is 0xdeadbeef, guest
@@ -90,7 +90,7 @@ func verifySparseLoad(be emu.Backend) {
 }
 
 func main() {
-	engine := flag.String("engine", "", "CPU engine: unicorn | dynarmic (default: auto / $GONIDBG_ENGINE)")
+	engine := flag.String("engine", "", "CPU engine: unicorn | dynarmic | hypervisor | kvm (Linux ARM64; default: auto / $GONIDBG_ENGINE)")
 	flag.Parse()
 	fmt.Printf("engines compiled in: %s\n", strings.Join(emu.Available(), ", "))
 

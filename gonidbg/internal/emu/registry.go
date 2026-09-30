@@ -13,6 +13,7 @@ import (
 //
 //	unicorn_cgo.go   (//go:build unicorn)   -> Register("unicorn", ...)
 //	dynarmic_cgo.go  (//go:build dynarmic)  -> Register("dynarmic", ...)
+//	kvm_cgo.go       (Linux ARM64 + kvm)   -> Register("kvm", ...)
 //
 // So which engines exist in a binary is decided at build time (`-tags`), and
 // which one is used is decided at run time (arg / $GONIDBG_ENGINE / default).
@@ -76,7 +77,7 @@ func Resolve(name string) (string, error) {
 	name = strings.ToLower(name)
 	if _, ok := registry[name]; !ok {
 		if len(regOrder) == 0 {
-			return "", fmt.Errorf("emu: engine %q requested but none compiled in; build with -tags unicorn and/or -tags dynarmic", name)
+			return "", fmt.Errorf("emu: engine %q requested but none compiled in; rebuild with -tags %s on a supported platform", name, name)
 		}
 		return "", fmt.Errorf("emu: engine %q not compiled in (available: %s); rebuild with -tags %s",
 			name, strings.Join(regOrder, ", "), name)
