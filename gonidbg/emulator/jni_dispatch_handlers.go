@@ -20,7 +20,8 @@ func (e *Emulator) handleJNI(idx int, b emu.Backend) {
 		} else {
 			// A filtered class is "not found" — per JNI that means a pending
 			// NoClassDefFoundError. unidbg's addFilterFoundClass works this way.
-			e.pendingExc = true
+			ref := e.vm.NewObject(e.vm.ResolveClass("java/lang/NoClassDefFoundError"), name)
+			e.vm.ThrowException(e.vm.Deref(ref))
 		}
 		detail = fmt.Sprintf("%q", name)
 
@@ -32,12 +33,28 @@ func (e *Emulator) handleJNI(idx int, b emu.Backend) {
 
 	case 10: // GetSuperclass
 		cls := e.derefClass(e.jarg(b, 1))
-		if cls != nil && cls.Name != "java/lang/Object" {
-			ret = uint64(e.classRef("java/lang/Object"))
+		if cls != nil && cls.Name != "java/lang/Object" && !cls.IsInterface() && !cls.IsPrimitive() {
+			parent := "java/lang/Object" // Legacy fallback for incomplete class metadata.
+			if cls.Super != nil {
+				parent = cls.Super.Name
+			}
+			ret = uint64(e.classRef(parent))
 		}
 
-	case 11, 32: // IsAssignableFrom, IsInstanceOf
-		ret = 1
+	case 11: // IsAssignableFrom: clazz1 can be cast to clazz2.
+		if jniAssignable(e.derefClass(e.jarg(b, 1)), e.derefClass(e.jarg(b, 2))) {
+			ret = 1
+		}
+	case 32: // JNI considers NULL an instance of any valid reference class.
+		target := e.derefClass(e.jarg(b, 2))
+		ref := dvm.Ref(int32(e.jarg(b, 1)))
+		if target != nil {
+			if ref == 0 {
+				ret = 1
+			} else if obj := e.vm.Deref(ref); obj != nil && jniAssignable(obj.Class, target) {
+				ret = 1
+			}
+		}
 
 	case jniGetMethodID, jniGetStaticMethodID:
 		cls := e.derefClass(e.jarg(b, 1))
@@ -51,7 +68,8 @@ func (e *Emulator) handleJNI(idx int, b emu.Backend) {
 				e.methods[m.ID] = &methodRef{cls: cls, m: m}
 				ret = uint64(m.ID)
 			} else {
-				e.pendingExc = true
+				ref := e.vm.NewObject(e.vm.ResolveClass("java/lang/NoSuchMethodError"), detail)
+				e.vm.ThrowException(e.vm.Deref(ref))
 				detail += " (rejected)"
 			}
 		}
@@ -100,10 +118,16 @@ func (e *Emulator) handleJNI(idx int, b emu.Backend) {
 			detail = sig
 		}
 
-	case 19, 20, 26, 27: // Push/PopLocalFrame, EnsureLocalCapacity, AllocObject
+	case 19: // PushLocalFrame(env, capacity)
+		ret = uint64(uint32(e.vm.PushLocalFrame(int32(e.jarg(b, 1)))))
+	case 20: // PopLocalFrame(env, result)
+		ret = uint64(e.vm.PopLocalFrame(dvm.Ref(int32(e.jarg(b, 1)))))
+	case 26: // EnsureLocalCapacity(env, capacity)
+		ret = uint64(uint32(e.vm.EnsureLocalCapacity(int32(e.jarg(b, 1)))))
+	case 27: // AllocObject
 		ret = 0
-	case 232: // GetObjectRefType -> JNILocalRefType
-		ret = 1
+	case jniGetObjectRefType:
+		ret = uint64(e.vm.GetObjectRefType(dvm.Ref(int32(e.jarg(b, 1)))))
 
 	case jniGetFieldID, jniGetStaticFieldID:
 		// Intern a real field id keyed to (class, name, sig) so the field
@@ -182,21 +206,23 @@ func (e *Emulator) handleJNI(idx int, b emu.Backend) {
 		ret = 0
 
 	case jniNewStringUTF:
-		s, _ := e.ReadCStr(e.jarg(b, 1))
-		ret = uint64(dvm.NewString(e.vm, s))
-
-	case 164: // GetStringLength (UTF-16 units; ASCII approx)
-		ret = uint64(len([]rune(e.gstr(e.jarg(b, 1)))))
-	case jniGetStringUTFLength:
-		ret = uint64(len(e.gstr(e.jarg(b, 1))))
-	case jniGetStringUTFChars: // (jstring, jboolean* isCopy) -> char*
-		s := e.gstr(e.jarg(b, 1))
-		ret = e.WriteScratch(append([]byte(s), 0))
-		if cp := e.jarg(b, 2); cp != 0 {
-			_ = e.be.MemWrite(cp, []byte{1})
+		s, readErr := e.ReadCStr(e.jarg(b, 1))
+		decoded, decodeErr := decodeModifiedUTF8(s)
+		if readErr == nil && decodeErr == nil {
+			ret = uint64(dvm.NewString(e.vm, decoded))
+		} else {
+			ref := e.vm.NewObject(e.vm.ResolveClass("java/lang/IllegalArgumentException"), "unsupported or malformed Modified UTF-8")
+			e.vm.ThrowException(e.vm.Deref(ref))
 		}
+
+	case 164: // GetStringLength: UTF-16 code units, not Unicode scalar count.
+		ret = uint64(len(utf16le(e.gstr(e.jarg(b, 1)))) / 2)
+	case jniGetStringUTFLength:
+		ret = uint64(len(encodeModifiedUTF8(e.gstr(e.jarg(b, 1)))))
+	case jniGetStringUTFChars: // (jstring, jboolean* isCopy) -> char*
+		ret = e.getStringUTFChars(e.jarg(b, 1), e.jarg(b, 2))
 	case jniReleaseStringUTFChrs:
-		ret = 0
+		e.releaseStringUTFChars(e.jarg(b, 1), e.jarg(b, 2))
 
 	case jniGetArrayLength:
 		o := e.vm.Deref(dvm.Ref(int32(e.jarg(b, 1))))
@@ -212,89 +238,72 @@ func (e *Emulator) handleJNI(idx int, b emu.Backend) {
 		}
 
 	case jniNewObjectArray: // (jsize len, jclass elem, jobject init) -> jobjectArray
-		n := int(int32(e.jarg(b, 1)))
-		initRef := dvm.Ref(int32(e.jarg(b, 3)))
-		if n < 0 {
-			n = 0
-		}
-		arr := make([]dvm.Ref, n)
-		for i := range arr {
-			arr[i] = initRef
-		}
-		ret = uint64(e.vm.NewObject(e.vm.ResolveClass("[Ljava/lang/Object;"), arr))
-	case jniGetObjectArrayElement: // (jobjectArray, jsize idx) -> jobject
-		if o := e.vm.Deref(dvm.Ref(int32(e.jarg(b, 1)))); o != nil {
-			if a, ok := o.Value.([]dvm.Ref); ok {
-				if i := int(int32(e.jarg(b, 2))); i >= 0 && i < len(a) {
-					ret = uint64(a[i])
-				}
-			}
+		ret = uint64(e.newJNIObjectArray(e.jarg(b, 1), e.jarg(b, 2), e.jarg(b, 3)))
+	case jniGetObjectArrayElement: // (jobjectArray, jsize idx) -> fresh local
+		if o, i, ok := e.objectArrayElement(e.jarg(b, 1), e.jarg(b, 2)); ok {
+			// A fresh local handle, per the JNI contract: the same object may be
+			// denoted by different reference values, and native code must use
+			// IsSameObject rather than comparing handles. Returning a fresh,
+			// independently deletable handle is therefore correct here.
+			ret = uint64(e.vm.Box(e.objectArrayObjects(o)[i]))
 		}
 	case jniSetObjectArrayElement: // (jobjectArray, jsize idx, jobject val)
-		if o := e.vm.Deref(dvm.Ref(int32(e.jarg(b, 1)))); o != nil {
-			if a, ok := o.Value.([]dvm.Ref); ok {
-				if i := int(int32(e.jarg(b, 2))); i >= 0 && i < len(a) {
-					a[i] = dvm.Ref(int32(e.jarg(b, 3)))
-				}
+		if o, i, ok := e.objectArrayElement(e.jarg(b, 1), e.jarg(b, 2)); ok {
+			value := e.vm.Deref(dvm.Ref(int32(e.jarg(b, 3))))
+			if e.objectArrayCanStore(o.Class, value) {
+				e.objectArrayObjects(o)[i] = value
 			}
 		}
 	case jniNewByteArray:
-		ret = uint64(dvm.NewByteArray(e.vm, make([]byte, e.jarg(b, 1))))
+		if n, ok := e.jniArrayLength(e.jarg(b, 1)); ok {
+			ret = uint64(dvm.NewByteArray(e.vm, make([]byte, n)))
+		}
 	case jniGetByteArrayElements: // (jarray, jboolean* isCopy) -> jbyte*
-		data := e.gbytes(e.jarg(b, 1))
-		p := e.WriteScratch(data)
-		e.arrayPins[p] = dvm.Ref(int32(e.jarg(b, 1)))
-		ret = p
-		if cp := e.jarg(b, 2); cp != 0 {
-			_ = e.be.MemWrite(cp, []byte{1})
-		}
-	case jniRelByteArrayElements: // (jarray, jbyte* elems, jint mode) — copy back unless JNI_ABORT
-		arr, ptr, mode := e.jarg(b, 1), e.jarg(b, 2), e.jarg(b, 3)
-		if mode != 2 { // 2 = JNI_ABORT
-			if o := e.vm.Deref(dvm.Ref(int32(arr))); o != nil {
-				if bs, ok := o.Value.([]byte); ok {
-					if d, err := e.be.MemRead(ptr, uint64(len(bs))); err == nil {
-						copy(bs, d)
-					}
-				}
-			}
-		}
-		delete(e.arrayPins, ptr)
+		ret = e.getByteArrayElements(e.jarg(b, 1), e.jarg(b, 2))
+	case jniRelByteArrayElements: // (jarray, jbyte* elems, jint mode)
+		e.releaseByteArrayElements(e.jarg(b, 1), e.jarg(b, 2), e.jarg(b, 3))
 	case jniGetByteArrayRegion: // (jarray, start, len, buf)
-		data := e.gbytes(e.jarg(b, 1))
-		start, ln, buf := e.jarg(b, 2), e.jarg(b, 3), e.jarg(b, 4)
-		if int(start+ln) <= len(data) {
-			_ = e.be.MemWrite(buf, data[start:start+ln])
-		}
+		e.getByteArrayRegion(e.jarg(b, 1), e.jarg(b, 2), e.jarg(b, 3), e.jarg(b, 4))
 	case jniSetByteArrayRegion: // (jarray, start, len, buf)
-		o := e.vm.Deref(dvm.Ref(int32(e.jarg(b, 1))))
-		start, ln, buf := e.jarg(b, 2), e.jarg(b, 3), e.jarg(b, 4)
-		if o != nil {
-			if bs, ok := o.Value.([]byte); ok && int(start+ln) <= len(bs) {
-				if d, err := e.be.MemRead(buf, ln); err == nil {
-					copy(bs[start:], d)
-				}
-			}
+		e.setByteArrayRegion(e.jarg(b, 1), e.jarg(b, 2), e.jarg(b, 3), e.jarg(b, 4))
+
+	case jniNewGlobalRef:
+		ret = uint64(e.vm.NewGlobalRef(dvm.Ref(int32(e.jarg(b, 1)))))
+	case jniNewWeakGlobalRef:
+		ret = uint64(e.vm.NewWeakGlobalRef(dvm.Ref(int32(e.jarg(b, 1)))))
+	case jniNewLocalRef:
+		ret = uint64(e.vm.NewLocalRef(dvm.Ref(int32(e.jarg(b, 1)))))
+
+	case 13: // Throw: preserve the actual throwable identity.
+		if obj := e.vm.Deref(dvm.Ref(int32(e.jarg(b, 1)))); obj != nil {
+			e.vm.ThrowException(obj)
+		} else {
+			ret = ^uint64(0)
+		} // JNI_ERR
+	case 14: // ThrowNew(clazz, message)
+		if cls := e.derefClass(e.jarg(b, 1)); cls != nil {
+			message, _ := e.ReadCStr(e.jarg(b, 2))
+			ref := e.vm.NewObject(cls, message)
+			e.vm.ThrowException(e.vm.Deref(ref))
+		} else {
+			ret = ^uint64(0)
 		}
-
-	case jniNewGlobalRef, jniNewLocalRef:
-		ret = e.jarg(b, 1) // same handle
-
-	case 13, 14: // Throw, ThrowNew -> record a pending exception
-		e.pendingExc = true
-		detail = "(pending exception set)"
-	case jniExceptionCheck: // jboolean
-		if e.pendingExc {
+	case jniExceptionCheck:
+		if e.vm.ExceptionCheck() {
 			ret = 1
 		}
-	case jniExceptionOccurred: // jthrowable (non-null handle if pending)
-		if e.pendingExc {
-			ret = 1
+	case jniExceptionOccurred:
+		if obj := e.vm.ExceptionOccurred(); obj != nil {
+			ret = uint64(e.vm.Box(obj))
 		}
 	case jniExceptionClear, jniExceptionDescribe:
-		e.pendingExc = false
-	case jniDeleteGlobalRef, jniDeleteLocalRef:
-		ret = 0
+		e.vm.ExceptionClear()
+	case jniDeleteGlobalRef:
+		e.vm.DeleteGlobalRef(dvm.Ref(int32(e.jarg(b, 1))))
+	case jniDeleteWeakGlobalRef:
+		e.vm.DeleteWeakGlobalRef(dvm.Ref(int32(e.jarg(b, 1))))
+	case jniDeleteLocalRef:
+		e.vm.DeleteLocalRef(dvm.Ref(int32(e.jarg(b, 1))))
 
 	case 28, 29, 30: // NewObject[V/A](clazz, methodID, ...) -> Jni.NewObjectV, else fresh boxed object
 		if cls := e.derefClass(e.jarg(b, 1)); cls != nil {
@@ -326,17 +335,13 @@ func (e *Emulator) handleJNI(idx int, b emu.Backend) {
 		}
 	case 166: // ReleaseStringChars
 		ret = 0
-	case 220: // GetStringRegion(str, start, len, buf) -> UTF-16LE into buf
-		r := []rune(e.gstr(e.jarg(b, 1)))
-		start, ln, buf := int(e.jarg(b, 2)), int(e.jarg(b, 3)), e.jarg(b, 4)
-		if start >= 0 && start+ln <= len(r) {
-			_ = e.be.MemWrite(buf, utf16le(string(r[start:start+ln])))
-		}
-	case 221: // GetStringUTFRegion(str, start, len, buf) -> UTF-8 into buf
-		r := []rune(e.gstr(e.jarg(b, 1)))
-		start, ln, buf := int(e.jarg(b, 2)), int(e.jarg(b, 3)), e.jarg(b, 4)
-		if start >= 0 && start+ln <= len(r) {
-			_ = e.be.MemWrite(buf, append([]byte(string(r[start:start+ln])), 0))
+	case 220, 221: // String regions use signed jsize and UTF-16 unit indices.
+		data, err := jniStringRegion(e.gstr(e.jarg(b, 1)), int32(e.jarg(b, 2)), int32(e.jarg(b, 3)), idx == 221)
+		if err != nil {
+			ref := e.vm.NewObject(e.vm.ResolveClass("java/lang/StringIndexOutOfBoundsException"), err.Error())
+			e.vm.ThrowException(e.vm.Deref(ref))
+		} else if len(data) != 0 {
+			_ = e.be.MemWrite(e.jarg(b, 4), data)
 		}
 
 	case jniGetJavaVM:
@@ -345,7 +350,7 @@ func (e *Emulator) handleJNI(idx int, b emu.Backend) {
 		ret = 0
 
 	case jniIsSameObject:
-		if e.jarg(b, 1) == e.jarg(b, 2) {
+		if e.vm.IsSameObject(dvm.Ref(int32(e.jarg(b, 1))), dvm.Ref(int32(e.jarg(b, 2)))) {
 			ret = 1
 		}
 

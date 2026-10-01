@@ -22,11 +22,16 @@ func (e *Emulator) callInstanceInfo(b emu.Backend, isV bool) (*dvm.Object, strin
 
 func (e *Emulator) classRef(name string) dvm.Ref {
 	if r, ok := e.classRefs[name]; ok {
-		return r
+		return e.vm.NewLocalRef(r)
 	}
 	cls := e.vm.ResolveClass(name)
 	r := e.vm.NewObject(e.classMeta, cls)
-	e.classRefs[name] = r
+	if e.classRefs == nil {
+		e.classRefs = make(map[string]dvm.Ref)
+	}
+	// Keep a private global reference so deleting any returned local cannot
+	// invalidate the cache or change the identity of this java.lang.Class.
+	e.classRefs[name] = e.vm.NewGlobalRef(r)
 	return r
 }
 

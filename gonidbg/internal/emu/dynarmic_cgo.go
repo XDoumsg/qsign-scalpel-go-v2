@@ -21,6 +21,7 @@ package emu
 import "C"
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"sync"
@@ -154,6 +155,71 @@ func (b *dynarmicBackend) MemMap(addr, size uint64, prot int) error {
 	return dynErr("mem_map", C.dyn_mem_map(b.e, C.uint64_t(addr), C.uint64_t(size), C.uint32_t(prot)))
 }
 
+// dynSharedBuffer is page-aligned host memory that several guest mappings can
+// be aliased onto. It is allocated by the shim so the pointer is PAGE-aligned,
+// which ptbl-based aliasing requires; a Go allocation would not guarantee that.
+type dynSharedBuffer struct {
+	host unsafe.Pointer
+	size uint64
+}
+
+func (s *dynSharedBuffer) Cap() uint64 { return s.size }
+
+func (s *dynSharedBuffer) Read(off uint64, p []byte) error {
+	if off > s.size || uint64(len(p)) > s.size-off {
+		return fmt.Errorf("emu(dynarmic): shared read 0x%x+0x%x exceeds buffer 0x%x", off, len(p), s.size)
+	}
+	if len(p) == 0 {
+		return nil
+	}
+	copy(p, unsafe.Slice((*byte)(s.host), s.size)[off:off+uint64(len(p))])
+	return nil
+}
+
+func (s *dynSharedBuffer) Write(off uint64, p []byte) error {
+	if off > s.size || uint64(len(p)) > s.size-off {
+		return fmt.Errorf("emu(dynarmic): shared write 0x%x+0x%x exceeds buffer 0x%x", off, len(p), s.size)
+	}
+	if len(p) == 0 {
+		return nil
+	}
+	copy(unsafe.Slice((*byte)(s.host), s.size)[off:off+uint64(len(p))], p)
+	return nil
+}
+
+// NewSharedBuffer allocates page-aligned host memory that guest mappings share.
+func (b *dynarmicBackend) NewSharedBuffer(size uint64) (SharedBuffer, error) {
+	if size == 0 {
+		return nil, errors.New("emu(dynarmic): zero-size shared buffer")
+	}
+	host := C.dsh_alloc(C.uint64_t(size))
+	if host == nil {
+		return nil, fmt.Errorf("emu(dynarmic): shared buffer alloc of 0x%x failed", size)
+	}
+	return &dynSharedBuffer{host: host, size: size}, nil
+}
+
+// MemMapAlias maps [addr,addr+size) onto buf at bufOff, so a store through the
+// guest range is visible in the buffer and in every other mapping of it. This
+// is real MAP_SHARED; a copy taken at map time would silently diverge.
+//
+// The buffer must outlive the mapping. Unmapping the guest range does not free
+// it; the caller releases the buffer once the last mapping is gone.
+func (b *dynarmicBackend) MemMapAlias(addr uint64, buf SharedBuffer, bufOff, size uint64, prot int) error {
+	if size == 0 {
+		return nil
+	}
+	sb, ok := buf.(*dynSharedBuffer)
+	if !ok || sb == nil || sb.host == nil {
+		return errors.New("emu(dynarmic): MemMapAlias needs a dynarmic shared buffer")
+	}
+	if bufOff > sb.size || size > sb.size-bufOff {
+		return fmt.Errorf("emu(dynarmic): alias 0x%x+0x%x exceeds shared buffer 0x%x at off 0x%x", addr, size, sb.size, bufOff)
+	}
+	host := unsafe.Pointer(uintptr(sb.host) + uintptr(bufOff))
+	return dynErr("mem_alias", C.dyn_mem_alias(b.e, C.uint64_t(addr), host, C.uint64_t(size), C.uint32_t(prot)))
+}
+
 func (b *dynarmicBackend) MemUnmap(addr, size uint64) error {
 	return dynErr("mem_unmap", C.dyn_mem_unmap(b.e, C.uint64_t(addr), C.uint64_t(size)))
 }
@@ -285,3 +351,20 @@ func (h *dynHook) Remove() error { dynUnregister(h.id); return nil }
 type noopHook struct{}
 
 func (noopHook) Remove() error { return nil }
+
+// GuestWork implements WorkCounter using dynarmic's accumulated cycle count.
+//
+// dynarmic reports no literal instruction counter; with cycle counting enabled
+// it calls AddTicks as the guest executes, and that total is the engine's real,
+// monotonic measure of executed work. Unit() names it "cycles" rather than
+// "instructions" so the kernel never presents a cycle model as an instruction
+// count.
+func (b *dynarmicBackend) GuestWork() (uint64, error) {
+	if C.dyn_has_instrs(b.e) == 0 {
+		return 0, errors.New("emu(dynarmic): cycle counting is disabled, guest work cannot be measured")
+	}
+	return uint64(C.dyn_instrs(b.e)), nil
+}
+
+// Unit names the measured quantity.
+func (b *dynarmicBackend) Unit() string { return "cycles" }

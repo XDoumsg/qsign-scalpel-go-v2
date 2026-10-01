@@ -150,10 +150,16 @@ func New(opts Options) (*QSecRuntime, error) {
 	}
 
 	emu, err := emulator.New(emulator.Config{
-		AssetRoot:             opts.AssetRoot,
-		Engine:                opts.Engine,
-		JNI:                   opts.JNI,
-		ProcessName:           opts.Env.PackageName(),
+		AssetRoot:   opts.AssetRoot,
+		Engine:      opts.Engine,
+		JNI:         opts.JNI,
+		ProcessName: opts.Env.PackageName(),
+		ModuleGuestPath: func(name string) string {
+			if name == filepath.Base(opts.Config.LibraryPath(opts.RepoRoot, opts.Protocol)) {
+				return profile.NativeLibraryDir(opts.Env.PackageName()) + "/libfekit.so"
+			}
+			return ""
+		},
 		Pid:                   opts.PID,
 		PPid:                  opts.PPID,
 		Verbose:               opts.Verbose,
@@ -177,7 +183,8 @@ func New(opts Options) (*QSecRuntime, error) {
 			AllowUrandom:    startupRandomAllowed.Load,
 			UrandomErrno:    2,
 			UrandomErrPath:  "/dev/urandom",
-			UrandomFallback: false,
+			// Device reads use gonidbg's per-emulator source shared with auxv/getrandom.
+			UrandomFallback: true,
 			Trace:           opts.Trace,
 		}, randomTracker),
 		DirResolver:      DirResolver(opts.Env, opts.PID),

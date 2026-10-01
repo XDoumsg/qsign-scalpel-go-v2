@@ -18,6 +18,7 @@ package emu
 import "C"
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"unsafe"
@@ -94,7 +95,13 @@ func goMemHook(cbid C.uint64_t, typ C.int, addr C.uint64_t, size C.int, value C.
 func init() { Register("unicorn", newUnicornBackend) }
 
 type unicornBackend struct {
-	e   *C.ucs_engine
+	e *C.ucs_engine
+	// cbs holds registered hook handles.
+	//
+	// Note on shared memory: buffers from NewSharedBuffer are borrowed by
+	// unicorn (uc_mem_map_ptr) rather than owned by it, so unmapping a guest
+	// range must never free them. They stay valid until the caller releases
+	// them, after every mapping that used them is gone.
 	cbs []uint64
 }
 
@@ -181,6 +188,79 @@ func (b *unicornBackend) ReadGPRegs() ([34]uint64, error) {
 func (b *unicornBackend) MemMap(addr, size uint64, prot int) error {
 	if e := C.ucs_mem_map(b.e, C.uint64_t(addr), C.size_t(size), C.uint32_t(prot)); e != C.UC_ERR_OK {
 		return ucErr("mem_map", e)
+	}
+	return nil
+}
+
+// ucSharedBuffer is host memory that several guest mappings share. unicorn
+// borrows it (uc_mem_map_ptr) instead of copying, which is what makes the
+// sharing real: a store through any mapping lands in this one buffer.
+type ucSharedBuffer struct {
+	host unsafe.Pointer
+	size uint64
+}
+
+func (s *ucSharedBuffer) Cap() uint64 { return s.size }
+
+func (s *ucSharedBuffer) Read(off uint64, p []byte) error {
+	if off > s.size || uint64(len(p)) > s.size-off {
+		return fmt.Errorf("emu(unicorn): shared read 0x%x+0x%x exceeds buffer 0x%x", off, len(p), s.size)
+	}
+	if len(p) == 0 {
+		return nil
+	}
+	copy(p, unsafe.Slice((*byte)(s.host), s.size)[off:off+uint64(len(p))])
+	return nil
+}
+
+func (s *ucSharedBuffer) Write(off uint64, p []byte) error {
+	if off > s.size || uint64(len(p)) > s.size-off {
+		return fmt.Errorf("emu(unicorn): shared write 0x%x+0x%x exceeds buffer 0x%x", off, len(p), s.size)
+	}
+	if len(p) == 0 {
+		return nil
+	}
+	copy(unsafe.Slice((*byte)(s.host), s.size)[off:off+uint64(len(p))], p)
+	return nil
+}
+
+// NewSharedBuffer allocates host memory that guest mappings share.
+func (b *unicornBackend) NewSharedBuffer(size uint64) (SharedBuffer, error) {
+	if size == 0 {
+		return nil, errors.New("emu(unicorn): zero-size shared buffer")
+	}
+	buf := C.malloc(C.size_t(size))
+	if buf == nil {
+		return nil, fmt.Errorf("emu(unicorn): shared buffer alloc of 0x%x failed", size)
+	}
+	// A fresh shared mapping must start zeroed.
+	clear(unsafe.Slice((*byte)(buf), size))
+	return &ucSharedBuffer{host: buf, size: size}, nil
+}
+
+// MemMapAlias maps [addr,addr+size) onto buf at bufOff, so a store through the
+// guest range is immediately visible in the buffer and in every other mapping of
+// it. This is what real MAP_SHARED means; a copy taken at map time would
+// silently diverge and is deliberately not used here.
+//
+// buf must outlive the mapping. Unmapping the guest range does not free it.
+func (b *unicornBackend) MemMapAlias(addr uint64, buf SharedBuffer, bufOff, size uint64, prot int) error {
+	if size == 0 {
+		return nil
+	}
+	sb, ok := buf.(*ucSharedBuffer)
+	if !ok || sb == nil || sb.host == nil {
+		return errors.New("emu(unicorn): MemMapAlias needs a unicorn shared buffer")
+	}
+	if C.ucs_has_mem_map_ptr() == 0 {
+		return errors.New("emu(unicorn): loaded libunicorn exports no uc_mem_map_ptr; shared mappings unavailable")
+	}
+	if bufOff > sb.size || size > sb.size-bufOff {
+		return fmt.Errorf("emu(unicorn): alias 0x%x+0x%x exceeds shared buffer 0x%x at off 0x%x", addr, size, sb.size, bufOff)
+	}
+	host := unsafe.Pointer(uintptr(sb.host) + uintptr(bufOff))
+	if e := C.ucs_mem_map_ptr(b.e, C.uint64_t(addr), C.size_t(size), C.uint32_t(prot), host); e != C.UC_ERR_OK {
+		return ucErr("mem_map_ptr", e)
 	}
 	return nil
 }
@@ -357,3 +437,27 @@ func (h *ucHook) Remove() error {
 	}
 	return nil
 }
+
+// GuestWork implements WorkCounter: it reports the exact count of guest
+// instructions this engine has executed.
+//
+// Unicorn 2 exposes no instruction counter of its own, so the shim accumulates
+// one from its per-translation-block hook, where the reported block size divided
+// by four is exactly the instruction count for fixed-width AArch64. The count is
+// maintained by a C callback, so the accounting costs one C call per block rather
+// than one cgo transition per block.
+func (b *unicornBackend) GuestWork() (uint64, error) {
+	// The counting hook is attached here, on first use. It fires on every
+	// translation block, so attaching it eagerly taxed signing runs that never
+	// read the count; callers that want guest CPU work always read it at least
+	// once, so they still get exact counts from the very first instruction.
+	if C.ucs_enable_instrs(b.e) == 0 {
+		// Reporting 0 here would be indistinguishable from "the guest executed
+		// nothing", which is a different and misleading claim.
+		return 0, errors.New("emu(unicorn): executed-instruction counter is not installed")
+	}
+	return uint64(C.ucs_instrs(b.e)), nil
+}
+
+// Unit names the measured quantity.
+func (b *unicornBackend) Unit() string { return "instructions" }

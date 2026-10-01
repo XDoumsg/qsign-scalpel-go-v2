@@ -85,7 +85,7 @@ func writeCString(t *testing.T, b *testBackend, addr uint64, s string) {
 
 func TestDispatchReportsMissingSyscallAndReturnsENOSYS(t *testing.T) {
 	be := newTestBackend()
-	be.regs[emu.RegX8] = SYS_mincore
+	be.regs[emu.RegX8] = 0xffff
 	be.regs[emu.RegX0] = 0x40000000
 	be.regs[emu.RegX1] = 0x1000
 	be.regs[emu.RegX2] = 0x50000000
@@ -100,7 +100,7 @@ func TestDispatchReportsMissingSyscallAndReturnsENOSYS(t *testing.T) {
 		t.Fatalf("return = %d, want %d", got, -ENOSYS)
 	}
 	message := stderr.String()
-	for _, want := range []string{"ERROR unimplemented", "nr=232", "name=mincore", "pc=0x1306aabc", "lr=0x18398d48"} {
+	for _, want := range []string{"ERROR unimplemented", "nr=65535", "name=sys_65535", "pc=0x1306aabc", "lr=0x18398d48"} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("error %q does not contain %q", message, want)
 		}
@@ -109,7 +109,9 @@ func TestDispatchReportsMissingSyscallAndReturnsENOSYS(t *testing.T) {
 
 func TestSysPipe2ReadvAndGetrusage(t *testing.T) {
 	be := newTestBackend()
-	ctx := &Context{B: be, Epoch: 1}
+	ctx := &Context{B: be, Epoch: 1, Mem: memory.NewSpace()}
+	ctx.Mem.Map(0x8000, 4096, 3, "mmap")
+	ctx.Mem.Map(0x4000, 0x4000, 3, "pipe buffers")
 	pipefd := uint64(0x4000)
 	if got := sysPipe2(ctx, [6]uint64{pipefd}); got != 0 {
 		t.Fatalf("pipe2 = %d", got)
@@ -156,13 +158,14 @@ func TestSysPipe2ReadvAndGetrusage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if binary.LittleEndian.Uint64(buf[0:]) != 1 {
+	if binary.LittleEndian.Uint64(buf[0:]) != 0 {
 		t.Fatalf("ru_utime sec = %d", binary.LittleEndian.Uint64(buf[0:]))
 	}
 }
 
 func TestSysMadviseValidatesAdviceAndAlignment(t *testing.T) {
 	ctx := &Context{Mem: memory.NewSpace()}
+	ctx.Mem.Map(0x40000000, 0x1000, 0, "mmap")
 	if got := sysMadvise(ctx, [6]uint64{0x40000000, 0x1000, 0}); got != 0 {
 		t.Fatalf("aligned valid madvise = %d", got)
 	}
@@ -237,6 +240,9 @@ func TestWritableOpenSeedsOverlayFromVFSUntilTruncated(t *testing.T) {
 		return nil, false, nil
 	})
 	ctx := &Context{B: be, Mem: memory.NewSpace(), VFS: v}
+	if err := ctx.Mem.Map(0x2000, 4096, emu.ProtRead|emu.ProtWrite, "read-buffer"); err != nil {
+		t.Fatal(err)
+	}
 	fd := sysOpenat(ctx, [6]uint64{^uint64(99), pathAddr, oRDWR, 0o660})
 	if fd < 0 {
 		t.Fatalf("open = %d", fd)

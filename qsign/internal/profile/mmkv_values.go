@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	guestprofile "github.com/sisi0318/gonidbg/profile"
 	"strconv"
 	"strings"
 )
@@ -129,9 +130,9 @@ func DeepSleepCheckResult(randomSeed string) string {
 func SystemValues() map[string]string {
 	return map[string]string{
 		"user.locale":          "zh-CN",
-		"http.agent":           "Dalvik/2.1.0 (Linux; U; Android 12.0.0; 114514 Build/O11019)",
+		"http.agent":           guestprofile.HTTPAgent(),
 		"java.vm.version":      "2.1.0",
-		"os.version":           "3.18.79",
+		"os.version":           guestprofile.Uname()[2],
 		"persist.sys.timezone": "-1",
 		"java.runtime.version": "0.9",
 		"java.boot.class.path": "/system/framework/core-oj.jar:/system/framework/core-libart.jar:/system/framework/conscrypt.jar:/system/frameworkhttp.jar:/system/framework/bouncycastle.jar:/system/framework/apache-xml.jar:/system/framework/legacy-test.jar:/system/framework/ext.jar:/system/framework/framework.jar:/system/framework/telephony-common.jar:/system/frameworkoip-common.jar:/system/framework/ims-common.jar:/system/framework/org.apache.http.legacy.boot.jar:/system/framework/android.hidl.base-V1.0-java.jar:/system/framework/android.hidl.manager-V1.0-java.jar:/system/framework/mediatek-common.jar:/system/framework/mediatek-framework.jar:/system/framework/mediatek-telephony-common.jar:/system/framework/mediatek-telephony-base.jar:/system/framework/mediatek-ims-common.jar:/system/framework/mediatek-telecom-common.jar:/system/framework/mediatek-cta.jar",

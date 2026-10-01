@@ -2,50 +2,65 @@ package kernel
 
 import (
 	"encoding/binary"
-	"fmt"
+
+	"github.com/sisi0318/gonidbg/internal/emu"
 )
 
 func sysSchedGetaffinity(c *Context, a [6]uint64) int64 {
-	n := a[1] // cpusetsize
-	if n == 0 {
+	// Fixed eight-CPU guest model; ARM64 exposes a native-word mask.
+	n := a[1]
+	if n < 8 || n%8 != 0 {
 		return -EINVAL
 	}
-	if n > 8 {
-		n = 8
+	target := int(int32(a[0]))
+	if target != 0 {
+		exists := target > 0 && (target == c.Pid || int64(target) == c.tid())
+		if c.ThreadExists != nil {
+			exists = target > 0 && c.ThreadExists(target)
+		}
+		if !exists {
+			return -3
+		} // guest ESRCH
 	}
-	mask := make([]byte, n)
-	mask[0] = 0xFF // CPUs 0..7 online
-	c.B.MemWrite(a[2], mask)
-	return int64(n)
+	if a[2] == 0 || !mappedRange(c, a[2], 8, emu.ProtWrite) {
+		return -EFAULT
+	}
+	var mask [8]byte
+	mask[0] = 0xFF
+	if err := c.B.MemWrite(a[2], mask[:]); err != nil {
+		return -EFAULT
+	}
+	return 8
 }
 
 func sysStatx(c *Context, a [6]uint64) int64 {
-	path := c.readCStr(a[1])
-	var size int64 = -1
-	isDir := c.dirs[path]
-	switch {
-	case isDir:
-		size = 4096
-	default:
-		if data, err := c.VFS.Read(path); err == nil {
-			size = int64(len(data))
-		} else if w, ok := c.wstore()[path]; ok {
-			size = int64(len(w))
-		} else if err != nil {
-			errno := errnoFromError(err, ENOENT)
-			if c.Verbose {
-				fmt.Printf("[statx] %q -> errno=%d\n", path, errno)
-			}
-			return -int64(errno)
-		}
+	path, e := c.filePathAt(a[0], c.readCStr(a[1]))
+	if e != 0 {
+		return e
 	}
-	if size < 0 {
-		if c.Verbose {
-			fmt.Printf("[statx] %q -> ENOENT\n", path)
+	var size int64
+	var object *fileObject
+	dir, dirErr := c.directory(path)
+	if dirErr != nil {
+		return -int64(errnoFromError(dirErr, ENOENT))
+	}
+	isDir := dir != nil
+	if isDir {
+		object = dir
+		size = 4096
+	} else {
+		var data []byte
+		var err error
+		object, data, err = c.resolveFile(path)
+		if err != nil {
+			return -int64(errnoFromError(err, ENOENT))
 		}
-		return -ENOENT
+		size = int64(len(data))
 	}
 	var st [256]byte
+	if object != nil {
+		binary.LittleEndian.PutUint64(st[32:], object.inode)
+	}
 	mode := uint16(0x81a4) // S_IFREG|0644
 	if isDir {
 		mode = 0x41ed // S_IFDIR|0755

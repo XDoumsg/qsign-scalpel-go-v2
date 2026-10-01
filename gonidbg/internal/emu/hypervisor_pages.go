@@ -13,8 +13,8 @@ import "sync"
 //
 // hvPageMap keeps one protection value per 4 KiB guest page. A 16 KiB hypervisor
 // page is mapped when the first of its four sub-pages is requested and released
-// only when the last one goes away; protect merges the sub-page bits, because
-// the hypervisor can only apply a single permission set per host page.
+// only when the last one goes away. The merged host permissions are bookkeeping;
+// the shim's stage-1 tables enforce the individual 4KiB sub-page permissions.
 const (
 	// hvPageShift matches HV_PAGE_BITS in hv_shim.c.
 	hvPageShift = 14
@@ -50,6 +50,10 @@ func mergeProt(a, b int) int { return a | b }
 func (m *hvPageMap) add(addr, size uint64, prot int) (toMap map[uint64]int, toProtect map[uint64]int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.addLocked(addr, size, prot)
+}
+
+func (m *hvPageMap) addLocked(addr, size uint64, prot int) (toMap map[uint64]int, toProtect map[uint64]int) {
 	toMap = map[uint64]int{}
 	toProtect = map[uint64]int{}
 	for a := hvSubBase(addr); a < addr+size; a += hvSubPageSize {
@@ -89,10 +93,11 @@ func (m *hvPageMap) remove(addr, size uint64) (toUnmap []uint64, toProtect map[u
 	for a := hvSubBase(addr); a < addr+size; a += hvSubPageSize {
 		delete(m.sub, a)
 		h := hvHostBase(a)
-		if seen[h] {
-			continue
-		}
 		seen[h] = true
+	}
+	// Recompute after all requested sub-pages are removed, not after the
+	// first sub-page encountered in each host page.
+	for h := range seen {
 		want := 0
 		any := false
 		for i := uint64(0); i < hvSubPerHost; i++ {
@@ -172,12 +177,31 @@ func (m *hvPageMap) unmappedSpans(addr, size uint64) []bool {
 
 // mapped reports whether every 4 KiB page of addr..addr+size is mapped.
 func (m *hvPageMap) mapped(addr, size uint64) bool {
+	if size == 0 {
+		return true
+	}
+	if addr > ^uint64(0)-size {
+		return false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for a := hvSubBase(addr); a < addr+size; a += hvSubPageSize {
+	return m.mappedLocked(addr, size)
+}
+
+func (m *hvPageMap) mappedLocked(addr, size uint64) bool {
+	if size == 0 {
+		return true
+	}
+	if addr > ^uint64(0)-size {
+		return false
+	}
+	last := hvSubBase(addr + size - 1)
+	for a := hvSubBase(addr); ; a += hvSubPageSize {
 		if _, ok := m.sub[a]; !ok {
 			return false
 		}
+		if a == last {
+			return true
+		}
 	}
-	return true
 }

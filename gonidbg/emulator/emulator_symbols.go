@@ -65,6 +65,9 @@ func (e *Emulator) InitArrayPtrs(m *Module) ([]uint64, error) {
 }
 
 func (e *Emulator) Close() error {
+	if e.kctx != nil {
+		e.kctx.ReleaseSignalFrames()
+	}
 	for _, f := range e.fibers {
 		if f.ctx != nil {
 			_ = f.ctx.Free()

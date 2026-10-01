@@ -19,6 +19,15 @@ nativeless/
 .agent-teams/
 .dsh/
 
+# IDA analysis databases (large, local, regenerable by reopening the .so)
+*.id0
+*.id1
+*.id2
+*.nam
+*.til
+# decompiler/disassembly exports generated locally for review; the .so is the source
+*_export_for_ai/
+
 # large local trace dumps (regenerate from the tracer)
 docs/gsign/evidence/*-full.txt
 

@@ -19,7 +19,7 @@ func runSign(ctx context.Context, cfg *config.Config, protocol config.Protocol, 
 	manager, err := session.NewManager(session.ManagerOptions{
 		RepoRoot:   "..",
 		Config:     cfg,
-		Engine:     "unicorn",
+		Engine:     smokeEngine(),
 		Verbose:    controls.Verbose,
 		Epoch:      input.Epoch,
 		RandomSeed: input.RandomSeed,
@@ -102,7 +102,7 @@ func runBytesMode(ctx context.Context, cfg *config.Config, protocol config.Proto
 	manager, err := session.NewManager(session.ManagerOptions{
 		RepoRoot:   "..",
 		Config:     cfg,
-		Engine:     "unicorn",
+		Engine:     smokeEngine(),
 		Verbose:    controls.Verbose,
 		Epoch:      input.Epoch,
 		RandomSeed: input.RandomSeed,

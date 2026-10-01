@@ -6,10 +6,8 @@
 // Layout of the guest address space this shim requires:
 //
 //   0xf0000000  VBAR_EL1 vector page (see install_vector)
-//   ...         everything else the guest maps, plus the Go allocator's
-//               regions: code/stubs/stack/tls/heap. All of it must fit in the
-//               default 36-bit IPA space, because hv_vm_create is called with
-//               the default config exactly like unidbg does.
+//   0xe00000000 private stage-1 translation tables (not mapped into guest VA)
+//   Guest VAs use independent backing IPAs from 0xc00000000 upward.
 #include "hv_shim.h"
 
 #include <Hypervisor/hv_vcpu.h>
@@ -36,7 +34,11 @@
 #define HV_VBAR_EL1 0xf0000000ULL
 // Size of one vector table; reg_read_pc64 treats a PC inside it as "stopped in
 // the stub" and reports ELR_EL1 instead.
-#define HV_VBAR_SIZE 0x800ULL
+#define HV_VBAR_SIZE 0x1000ULL
+#define HV_TLB_STUB 0x800ULL
+#define HV_PT_BASE 0xe00000000ULL
+#define HV_GUEST_PAGE_SIZE 0x1000ULL
+#define HV_PTE_ADDR 0x0000fffffffff000ULL
 
 // Offsets into the vector table. 0x400 is "Synchronous, current EL = EL0",
 // which is the only entry the guest can reach, since the guest runs at EL0.
@@ -54,20 +56,30 @@
 #define HV_CPSR_EL0T 0x3c0u
 #define HV_NZCV_MASK 0xf0000000ull
 
-// HCR_EL2.DC. Clearing this leaves guest memory Device, which makes every
-// exclusive-monitor instruction fault with DFSC 0x35.
+// HCR_EL2.DC overrides stage-1 translation when set.
 #define HCR_EL2_DC (1ull << 12)
 
 // SCTLR_EL1 with the stage-1 MMU OFF (bit0 M clear), C and I set. unidbg uses
 // exactly this value.
 #define HV_SCTLR_EL1_MMU_OFF 0x4c5d864ull
 
-// One guest page. `ipa` is the guest physical address, `host` the host
-// allocation the VM maps it to, `prot` the emu.Prot* bits it was mapped with.
+// One host-sized backing page; ipa is the guest VA base (legacy field name),
+// physical is the distinct stage-2 IPA, and host is its writable host view.
 struct hv_page {
-	uint64_t ipa;
+	uint64_t ipa; // guest virtual host-page base
+	uint64_t physical;
 	void *host;
 	uint32_t prot;
+	// shared_src is the guest VA this page was aliased onto (0 when the page
+	// owns its memory). An aliased page reuses the source's physical address in
+	// stage-1, so both guest VAs reach the same bytes, and it must not release
+	// the host allocation when it is unmapped.
+	uint64_t shared_src;
+};
+
+struct hv_pt_page {
+	uint64_t ipa;
+	uint64_t *host;
 };
 
 struct hv_engine {
@@ -87,6 +99,16 @@ struct hv_engine {
 	// context on macOS 15+, so they are kept here and written back before every
 	// hv_vcpu_run, exactly as unidbg does.
 	uint64_t sp, cpacr, tpidr, tpidrro;
+	struct hv_pt_page *pt;
+	size_t npt, ptcap;
+	int pt_dirty;
+	// shared records the stage-2 identities this engine allocated through
+	// hv_shared_alloc. They are not in pages[], because a shared region may
+	// outlive any particular guest mapping of it (that is the point: several
+	// ranges share one buffer). Without this list, closing the engine would
+	// leave the region mapped in the VM and leak its host memory.
+	uint64_t *shared;
+	size_t nshared, sharedcap;
 	char err[192];
 };
 
@@ -102,7 +124,8 @@ static int vm_refs = 0;
 static pthread_mutex_t hv_mu = PTHREAD_MUTEX_INITIALIZER;
 
 struct hv_shared_page {
-	uint64_t ipa;
+	uint64_t ipa; // guest virtual host-page base
+	uint64_t physical;
 	void *host;
 	uint32_t prot;
 	int refs;
@@ -110,6 +133,7 @@ struct hv_shared_page {
 
 static struct hv_shared_page *g_pages;
 static size_t g_npages, g_cap;
+static uint64_t next_physical = 0xc00000000ULL;
 
 // Set by the most recent failure, read through hv_last_error(). Guarded by
 // hv_mu for the duration of an emu_start.
@@ -153,27 +177,15 @@ static void release_page(uint64_t ipa) {
 	for (size_t i = 0; i < g_npages; i++) {
 		if (g_pages[i].ipa != ipa) continue;
 		if (--g_pages[i].refs > 0) return;
-		hv_vm_unmap(ipa, HV_PAGE_SIZE);
+		hv_vm_unmap(g_pages[i].physical, HV_PAGE_SIZE);
 		munmap(g_pages[i].host, HV_PAGE_SIZE);
 		g_pages[i] = g_pages[--g_npages];
 		return;
 	}
 }
 
-// --- HCR_EL2.DC --------------------------------------------------------------
-//
-// The guest runs with the stage-1 MMU off and relies on HCR_EL2.DC=1 to make
-// memory Normal. With DC clear, guest memory stays Device, and then every
-// exclusive-monitor instruction faults with DFSC 0x35 and does nothing. That is
-// the single most important line in this file.
-//
-// The framework exports _hv_vcpu_get/set_control_field, indexed by field number
-// (0 is HCR_EL2). unidbg prefers those and falls back to writing a private
-// field inside the framework's own Hv::Vcpu object, located through the _vcpus
-// symbol. Only the exported path is implemented here: it resolves on this
-// machine and it keeps us out of framework-private memory layouts, which move
-// between OS releases (unidbg aborts outright on macOS 27 without the symbols
-// for exactly that reason).
+// The stage-1 MMU supplies Normal memory through MAIR_EL1. HCR_EL2.DC
+// must be clear: DC=1 disables stage-1 translation regardless of SCTLR.M.
 #define HV_CONTROL_FIELD_HCR_EL2 0
 
 typedef hv_return_t (*hv_get_control_field_fn)(hv_vcpu_t, int, uint64_t *);
@@ -188,17 +200,14 @@ static void resolve_control_field_api(void) {
 	hv_set_control_field = (hv_set_control_field_fn)dlsym(RTLD_DEFAULT, "_hv_vcpu_set_control_field");
 }
 
-// Returns HV_OK when HCR_EL2.DC is known to be set.
-static int set_hcr_el2_dc(struct hv_engine *e) {
+// Returns HV_OK when stage-1 translation is not overridden by HCR_EL2.DC.
+static int enable_stage1_control(struct hv_engine *e) {
 	resolve_control_field_api();
 	if (!hv_get_control_field || !hv_set_control_field) {
-		// Without the control-field API the only way to reach HCR_EL2 is a
-		// private offset inside Hv::Vcpu, which is version specific. Refuse
-		// rather than run with Device memory, where the guest would fault on
-		// its very first lock.
+		// Refuse initialization if we cannot establish that stage-1 is active.
 		snprintf(e->err, sizeof(e->err),
 			"Hypervisor.framework does not export _hv_vcpu_get/set_control_field "
-			"(get=%p set=%p); cannot set HCR_EL2.DC and exclusive accesses would fault",
+			"(get=%p set=%p); cannot clear HCR_EL2.DC for stage-1 translation",
 			(void *)hv_get_control_field, (void *)hv_set_control_field);
 		return HV_ERR;
 	}
@@ -208,10 +217,96 @@ static int set_hcr_el2_dc(struct hv_engine *e) {
 		snprintf(e->err, sizeof(e->err), "hv_vcpu_get_control_field(HCR_EL2): hv error 0x%x", (unsigned)r);
 		return HV_ERR;
 	}
-	if (hcr & HCR_EL2_DC) return HV_OK; // already set on this vCPU
-	r = hv_set_control_field(e->vcpu, HV_CONTROL_FIELD_HCR_EL2, hcr | HCR_EL2_DC);
+	if (!(hcr & HCR_EL2_DC)) return HV_OK;
+	r = hv_set_control_field(e->vcpu, HV_CONTROL_FIELD_HCR_EL2, hcr & ~HCR_EL2_DC);
 	if (r != HV_SUCCESS) {
 		snprintf(e->err, sizeof(e->err), "hv_vcpu_set_control_field(HCR_EL2.DC): hv error 0x%x", (unsigned)r);
+		return HV_ERR;
+	}
+	return HV_OK;
+}
+
+// Each translation table occupies its own stage-2 host page. It has no
+// stage-1 VA mapping, so EL0 cannot inspect or modify translation descriptors.
+static uint64_t *pt_host(struct hv_engine *e, uint64_t ipa) {
+	for (size_t i = 0; i < e->npt; i++) if (e->pt[i].ipa == ipa) return e->pt[i].host;
+	return NULL;
+}
+
+static uint64_t new_pt(struct hv_engine *e) {
+	uint64_t ipa = HV_PT_BASE + e->npt * HV_PAGE_SIZE;
+	if (ipa >= (1ULL << 36)) return 0;
+	if (e->npt == e->ptcap) {
+		size_t cap = e->ptcap ? e->ptcap * 2 : 64;
+		void *p = realloc(e->pt, cap * sizeof(*e->pt));
+		if (!p) return 0;
+		e->pt = p;
+		e->ptcap = cap;
+	}
+	void *host = mmap(NULL, HV_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (host == MAP_FAILED) return 0;
+	hv_return_t r = hv_vm_map(host, ipa, HV_PAGE_SIZE, HV_MEMORY_READ);
+	if (r != HV_SUCCESS) { munmap(host, HV_PAGE_SIZE); return 0; }
+	e->pt[e->npt++] = (struct hv_pt_page){ipa, host};
+	return ipa;
+}
+
+static int set_pte(struct hv_engine *e, uint64_t va, uint32_t prot, int vector) {
+	uint64_t *table = e->pt[0].host;
+	for (int shift = 39; shift > 12; shift -= 9) {
+		uint64_t *entry = &table[(va >> shift) & 511];
+		if (!*entry) {
+			uint64_t ipa = new_pt(e);
+			if (!ipa) { set_err("stage-1 table allocation failed"); return HV_ERR_NOMEM; }
+			*entry = ipa | 3;
+		}
+		table = pt_host(e, *entry & HV_PTE_ADDR);
+		if (!table) { set_err("invalid stage-1 table"); return HV_ERR; }
+	}
+	struct hv_page *backing = find_page(e, va & ~HV_PAGE_MASK);
+	uint64_t pa = backing ? backing->physical + (va & HV_PAGE_MASK) : 0;
+	if (prot && !backing) { set_err("stage-1 backing missing"); return HV_ERR; }
+	uint64_t pte = 0;
+	if (prot) {
+		// AF, inner shareable, AttrIndx=0 (Normal WB). AP[1] permits EL0
+		// data; AP[2] disables writes. EL0 instruction permission is UXN.
+		pte = pa | 3 | (1ULL << 10) | (3ULL << 8);
+		if (prot & 1) pte |= 1ULL << 6;
+		if (!(prot & 2)) pte |= 1ULL << 7;
+		if (!(prot & 4)) pte |= 1ULL << 54;
+		pte |= 1ULL << 53; // no privileged execution from guest pages
+		if (vector) pte = pa | 3 | (1ULL << 10) | (3ULL << 8) | (1ULL << 7) | (1ULL << 54);
+	}
+	table[(va >> 12) & 511] = pte;
+	e->pt_dirty = 1;
+	return HV_OK;
+}
+
+int hv_mem_permissions(struct hv_engine *e, uint64_t addr, uint64_t size, uint32_t prot) {
+	if ((addr | size) & 4095 || !size || addr >= (1ULL << 48) || size > (1ULL << 48) - addr ||
+	    (prot & ~7u) || ((prot & 2) && !(prot & 1))) {
+		set_err("unsupported stage-1 range or write-without-read protection");
+		return HV_ERR;
+	}
+	pthread_mutex_lock(&hv_mu);
+	int rc = HV_OK;
+	for (uint64_t va = addr; va < addr + size; va += HV_GUEST_PAGE_SIZE) {
+		if ((rc = set_pte(e, va, prot, 0)) != HV_OK) break;
+	}
+	pthread_mutex_unlock(&hv_mu);
+	return rc;
+}
+
+static int init_stage1(struct hv_engine *e) {
+	if (!new_pt(e)) { snprintf(e->err, sizeof(e->err), "allocate stage-1 root failed"); return HV_ERR; }
+	// 48-bit VA, TTBR0 only, 4KiB granule, 36-bit PA, WBWA inner-shareable walks.
+	uint64_t tcr = 16 | (1ULL << 8) | (1ULL << 10) | (3ULL << 12) | (1ULL << 23) | (1ULL << 32);
+	if (enable_stage1_control(e) != HV_OK) return HV_ERR;
+	if (hv_vcpu_set_sys_reg(e->vcpu, HV_SYS_REG_MAIR_EL1, 0xff) != HV_SUCCESS ||
+	    hv_vcpu_set_sys_reg(e->vcpu, HV_SYS_REG_TCR_EL1, tcr) != HV_SUCCESS ||
+	    hv_vcpu_set_sys_reg(e->vcpu, HV_SYS_REG_TTBR0_EL1, e->pt[0].ipa) != HV_SUCCESS ||
+	    hv_vcpu_set_sys_reg(e->vcpu, HV_SYS_REG_SCTLR_EL1, HV_SCTLR_EL1_MMU_OFF | 1) != HV_SUCCESS) {
+		snprintf(e->err, sizeof(e->err), "configure 4KiB stage-1 translation failed");
 		return HV_ERR;
 	}
 	return HV_OK;
@@ -238,6 +333,11 @@ static int write_vector_locked(struct hv_engine *e) {
 	for (uint64_t i = 0; i < HV_PAGE_SIZE / 4; i++) v[i] = 0xd4201100u; // brk #0x88
 	v[HV_VECTOR_SYNC_EL0 / 4 + 0] = 0xd4000002u; // hvc #0
 	v[HV_VECTOR_SYNC_EL0 / 4 + 1] = 0xd69f03e0u; // eret
+	v[HV_TLB_STUB / 4 + 0] = 0xd5033f9fu; // dsb sy
+	v[HV_TLB_STUB / 4 + 1] = 0xd508871fu; // tlbi vmalle1
+	v[HV_TLB_STUB / 4 + 2] = 0xd5033f9fu; // dsb sy
+	v[HV_TLB_STUB / 4 + 3] = 0xd5033fdfu; // isb
+	v[HV_TLB_STUB / 4 + 4] = 0xd69f03e0u; // eret
 	return HV_OK;
 }
 
@@ -251,7 +351,8 @@ static int install_vector(struct hv_engine *e) {
 		}
 	}
 	pthread_mutex_lock(&hv_mu);
-	int rc = write_vector_locked(e);
+	int rc = set_pte(e, HV_VBAR_EL1, 5, 1);
+	if (rc == HV_OK) rc = write_vector_locked(e);
 	pthread_mutex_unlock(&hv_mu);
 	return rc;
 }
@@ -306,9 +407,10 @@ struct hv_engine *hv_new(void) {
 	}
 	e->have_vcpu = 1;
 	e->owner = pthread_self();
+	if (init_stage1(e) != HV_OK) return e;
 
 	// One-time vCPU setup, mirroring unidbg's get_hypervisor_cpu().
-	hv_vcpu_set_sys_reg(e->vcpu, HV_SYS_REG_SCTLR_EL1, HV_SCTLR_EL1_MMU_OFF);
+
 	hv_vcpu_set_sys_reg(e->vcpu, HV_SYS_REG_CNTV_CVAL_EL0, 0);
 	hv_vcpu_set_sys_reg(e->vcpu, HV_SYS_REG_CNTV_CTL_EL0, 0);
 	hv_vcpu_set_sys_reg(e->vcpu, HV_SYS_REG_CNTKCTL_EL1, 0x303);
@@ -328,23 +430,65 @@ struct hv_engine *hv_new(void) {
 	return e;
 }
 
+const char *hv_init_error(struct hv_engine *e) {
+	if (!e) return "engine allocation failed";
+	if (e->err[0]) return e->err;
+	if (!e->vm_ref || !e->have_vcpu) return "VM/vCPU initialization incomplete";
+	return "";
+}
+
 void hv_free(struct hv_engine *e) {
 	if (!e) return;
 	if (e->have_vcpu) {
 		if (pthread_equal(e->owner, pthread_self())) {
 			pthread_mutex_lock(&hv_mu);
-			for (size_t i = 0; i < e->npages; i++) release_page(e->pages[i].ipa);
+			for (size_t i = 0; i < e->npages; i++) {
+				// Aliased pages borrow the source's memory; releasing them here
+				// would unmap a page the source still owns.
+				if (e->pages[i].shared_src == 0) release_page(e->pages[i].ipa & ~HV_PAGE_MASK);
+			}
 			e->npages = 0;
 			pthread_mutex_unlock(&hv_mu);
 		}
 		hv_vcpu_destroy(e->vcpu);
 		e->have_vcpu = 0;
 	}
+	for (size_t i = 0; i < e->npt; i++) {
+		hv_vm_unmap(e->pt[i].ipa, HV_PAGE_SIZE);
+		munmap(e->pt[i].host, HV_PAGE_SIZE);
+	}
+	free(e->pt);
 	free(e->pages);
+	// Release shared regions this engine allocated: each was hv_vm_map'd and its
+	// host memory munmap'd here, so closing the engine leaves no VM mapping and
+	// no leaked allocation behind.
+	if (e->nshared) {
+		pthread_mutex_lock(&hv_mu);
+		for (size_t i = 0; i < e->nshared; i++) release_page(e->shared[i]);
+		pthread_mutex_unlock(&hv_mu);
+		free(e->shared);
+		e->shared = NULL;
+		e->nshared = 0;
+		e->sharedcap = 0;
+	}
 	pthread_mutex_lock(&vm_mu);
 	if (e->vm_ref) {
 		e->vm_ref = 0;
-		if (--vm_refs == 0) hv_vm_destroy();
+		if (--vm_refs == 0) {
+			hv_vm_destroy();
+			next_physical = 0xc00000000ULL;
+			// The VM is gone, so its stage-2 mappings are gone with it, but the
+			// bookkeeping that described them is process-wide. Keep it in step:
+			// leaving stale entries behind makes the next VM's first allocations
+			// collide with dead pages, so a later map/alias resolves to a host
+			// pointer from the previous VM and silently reads the wrong bytes.
+			pthread_mutex_lock(&hv_mu);
+			for (size_t i = 0; i < g_npages; i++) {
+				if (g_pages[i].host) munmap(g_pages[i].host, HV_PAGE_SIZE);
+			}
+			g_npages = 0;
+			pthread_mutex_unlock(&hv_mu);
+		}
 	}
 	pthread_mutex_unlock(&vm_mu);
 	free(e);
@@ -369,12 +513,14 @@ static int map_locked(struct hv_engine *e, uint64_t addr, uint64_t size, uint32_
 			return HV_ERR;
 		}
 		void *host;
+		uint64_t physical;
 		struct hv_shared_page *gp = global_page(ipa);
 		if (gp) {
 			// Another engine already mapped this IPA. One VM means one
 			// IPA -> host page, so reuse it: mapping again would give the CPU
 			// a different page than the one the other engine writes.
 			host = gp->host;
+			physical = gp->physical;
 			gp->refs++;
 		} else {
 			host = mmap(NULL, HV_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -383,7 +529,10 @@ static int map_locked(struct hv_engine *e, uint64_t addr, uint64_t size, uint32_
 					(unsigned long long)HV_PAGE_SIZE, (unsigned long long)ipa, strerror(errno));
 				return HV_ERR_NOMEM;
 			}
-			hv_return_t r = hv_vm_map(host, ipa, HV_PAGE_SIZE, flags_for(prot));
+			physical = next_physical;
+			if (physical >= HV_PT_BASE) { munmap(host, HV_PAGE_SIZE); return HV_ERR_NOMEM; }
+			next_physical += HV_PAGE_SIZE;
+			hv_return_t r = hv_vm_map(host, physical, HV_PAGE_SIZE, flags_for(7));
 			if (r != HV_SUCCESS) {
 				munmap(host, HV_PAGE_SIZE);
 				snprintf(e->err, sizeof(e->err), "hv_vm_map(ipa=0x%llx, %llu, prot=0x%x): hv error 0x%x",
@@ -394,14 +543,14 @@ static int map_locked(struct hv_engine *e, uint64_t addr, uint64_t size, uint32_
 				size_t nc = g_cap ? g_cap * 2 : 256;
 				struct hv_shared_page *np = realloc(g_pages, nc * sizeof(*np));
 				if (!np) {
-					hv_vm_unmap(ipa, HV_PAGE_SIZE);
+					hv_vm_unmap(physical, HV_PAGE_SIZE);
 					munmap(host, HV_PAGE_SIZE);
 					return HV_ERR_NOMEM;
 				}
 				g_pages = np;
 				g_cap = nc;
 			}
-			g_pages[g_npages++] = (struct hv_shared_page){ipa, host, prot, 1};
+			g_pages[g_npages++] = (struct hv_shared_page){ipa, physical, host, prot, 1};
 		}
 		if (e->npages == e->cap) {
 			size_t ncap = e->cap ? e->cap * 2 : 256;
@@ -410,12 +559,15 @@ static int map_locked(struct hv_engine *e, uint64_t addr, uint64_t size, uint32_
 			e->pages = np;
 			e->cap = ncap;
 		}
-		e->pages[e->npages++] = (struct hv_page){ipa, host, prot};
+		e->pages[e->npages++] = (struct hv_page){ipa, physical, host, prot};
 	}
 	return HV_OK;
 }
 
 int hv_mem_map(struct hv_engine *e, uint64_t addr, uint64_t size, uint32_t prot) {
+	// hv_new preserves an engine on initialization failure; do not overwrite
+	// the originating error with a secondary hv_vm_map failure.
+	if (!e->vm_ref) { memcpy(g_err, e->err, sizeof(g_err)); return HV_ERR; }
 	if (addr & HV_PAGE_MASK) {
 		snprintf(e->err, sizeof(e->err), "mem_map: address 0x%llx is not %llu-byte aligned",
 			(unsigned long long)addr, (unsigned long long)HV_PAGE_SIZE);
@@ -428,6 +580,142 @@ int hv_mem_map(struct hv_engine *e, uint64_t addr, uint64_t size, uint32_t prot)
 	}
 	pthread_mutex_lock(&hv_mu);
 	int rc = map_locked(e, addr, size, prot);
+	if (rc != HV_OK) { memcpy(g_err, e->err, sizeof(g_err)); }
+	pthread_mutex_unlock(&hv_mu);
+	return rc;
+}
+
+// hv_shared_alloc registers host memory that guest ranges can be aliased onto.
+// It allocates one host page-aligned region, maps it into the VM at a fresh
+// stage-2 identity, and returns both the host pointer and that identity. Callers
+// then point guest ranges at it with hv_mem_alias_bytes, so every range reaches
+// the same bytes: real MAP_SHARED.
+//
+// The region stays owned by the global page table and is released through the
+// usual release_page path when the engine tears down.
+int hv_shared_alloc(struct hv_engine *e, uint64_t size, void **host_out, uint64_t *hpa_out) {
+	if (!e->vm_ref) { memcpy(g_err, e->err, sizeof(g_err)); return HV_ERR; }
+	if (!host_out || !hpa_out || size == 0 || (size & HV_PAGE_MASK)) {
+		snprintf(e->err, sizeof(e->err), "shared_alloc: size 0x%llx must be a nonzero multiple of %llu",
+			(unsigned long long)size, (unsigned long long)HV_PAGE_SIZE);
+		return HV_ERR;
+	}
+	pthread_mutex_lock(&hv_mu);
+	void *host = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (host == MAP_FAILED) {
+		snprintf(e->err, sizeof(e->err), "shared_alloc: mmap of 0x%llx failed", (unsigned long long)size);
+		pthread_mutex_unlock(&hv_mu);
+		return HV_ERR;
+	}
+	uint64_t hpa = next_physical;
+	if (hpa + size >= HV_PT_BASE) {
+		munmap(host, size);
+		snprintf(e->err, sizeof(e->err), "shared_alloc: no stage-2 space for 0x%llx", (unsigned long long)size);
+		pthread_mutex_unlock(&hv_mu);
+		return HV_ERR;
+	}
+	next_physical = hpa + size;
+	for (uint64_t off = 0; off < size; off += HV_PAGE_SIZE) {
+		hv_return_t r = hv_vm_map((char *)host + off, hpa + off, HV_PAGE_SIZE, flags_for(7));
+		if (r != HV_SUCCESS) {
+			for (uint64_t undo = 0; undo < off; undo += HV_PAGE_SIZE) hv_vm_unmap(hpa + undo, HV_PAGE_SIZE);
+			munmap(host, size);
+			snprintf(e->err, sizeof(e->err), "shared_alloc: hv_vm_map failed: hv error 0x%x", (unsigned)r);
+			pthread_mutex_unlock(&hv_mu);
+			return HV_ERR;
+		}
+	}
+	if (g_npages == g_cap) {
+		size_t ncap = g_cap ? g_cap * 2 : 256;
+		struct hv_shared_page *grown = realloc(g_pages, ncap * sizeof(*g_pages));
+		if (!grown) {
+			for (uint64_t off = 0; off < size; off += HV_PAGE_SIZE) hv_vm_unmap(hpa + off, HV_PAGE_SIZE);
+			munmap(host, size);
+			pthread_mutex_unlock(&hv_mu);
+			return HV_ERR_NOMEM;
+		}
+		g_pages = grown;
+		g_cap = ncap;
+	}
+	if (e->nshared == e->sharedcap) {
+		size_t ncap = e->sharedcap ? e->sharedcap * 2 : 8;
+		uint64_t *grown = realloc(e->shared, ncap * sizeof(*e->shared));
+		if (!grown) {
+			for (uint64_t off = 0; off < size; off += HV_PAGE_SIZE) hv_vm_unmap(hpa + off, HV_PAGE_SIZE);
+			munmap(host, size);
+			pthread_mutex_unlock(&hv_mu);
+			return HV_ERR_NOMEM;
+		}
+		e->shared = grown;
+		e->sharedcap = ncap;
+	}
+	e->shared[e->nshared++] = hpa;
+	for (uint64_t off = 0; off < size; off += HV_PAGE_SIZE) {
+		g_pages[g_npages++] = (struct hv_shared_page){hpa + off, hpa + off, (char *)host + off, 7, 1};
+	}
+	*host_out = host;
+	*hpa_out = hpa;
+	pthread_mutex_unlock(&hv_mu);
+	return HV_OK;
+}
+
+// host_for_shared maps a stage-2 physical address back to the host pointer the
+// global page table registered for it, so aliased guest ranges write through to
+// the shared buffer instead of a private copy.
+static void *host_for_shared(struct hv_engine *e, uint64_t physical) {
+	(void)e;
+	for (size_t i = 0; i < g_npages; i++) {
+		if (g_pages[i].physical == (physical & ~HV_PAGE_MASK)) {
+			return (char *)g_pages[i].host + (physical & HV_PAGE_MASK);
+		}
+	}
+	return NULL;
+}
+
+// hv_mem_alias_bytes makes guest [addr,addr+size) translate to the physical
+// address pa. Two guest ranges given the same physical observe one set of bytes,
+// which is real MAP_SHARED. The range owns no host allocation, so unmapping it
+// must not release the physical pages; shared_src marks it borrowed.
+int hv_mem_alias_bytes(struct hv_engine *e, uint64_t addr, uint64_t pa, uint64_t size, uint32_t prot) {
+	if (!e->vm_ref) { memcpy(g_err, e->err, sizeof(g_err)); return HV_ERR; }
+	if ((addr | pa | size) & (HV_GUEST_PAGE_SIZE - 1) || size == 0) {
+		snprintf(e->err, sizeof(e->err),
+			"mem_alias: 0x%llx -> 0x%llx +0x%llx must be nonzero %u-byte aligned",
+			(unsigned long long)addr, (unsigned long long)pa,
+			(unsigned long long)size, (unsigned)HV_GUEST_PAGE_SIZE);
+		return HV_ERR;
+	}
+	pthread_mutex_lock(&hv_mu);
+	int rc = HV_OK;
+	// hv_page is keyed on the host page (HV_PAGE_SIZE), because that is the unit
+	// page_base/find_page use for guest reads and writes; the per-4KiB stage-1
+	// PTEs are what distinguish sub-pages. So alias whole host pages here.
+	for (uint64_t off = 0; off < size; off += HV_PAGE_SIZE) {
+		uint64_t dst = addr + off;
+		if (find_page(e, dst)) {
+			snprintf(e->err, sizeof(e->err), "mem_alias: 0x%llx is already mapped", (unsigned long long)dst);
+			rc = HV_ERR;
+			break;
+		}
+		if (e->npages == e->cap) {
+			size_t ncap = e->cap ? e->cap * 2 : 256;
+			struct hv_page *grown = realloc(e->pages, ncap * sizeof(*e->pages));
+			if (!grown) { rc = HV_ERR_NOMEM; break; }
+			e->pages = grown;
+			e->cap = ncap;
+		}
+		// host points into the shared buffer so guest reads/writes of this range
+		// land on the shared bytes. shared_src marks the page borrowed: it owns
+		// no allocation, so unmap and teardown must not release the buffer.
+		e->pages[e->npages++] = (struct hv_page){dst, pa + off, host_for_shared(e, pa + off),
+			prot, dst ? dst : 1};
+		// Every 4KiB sub-page of this host page needs its own PTE.
+		for (uint64_t sub = 0; sub < HV_PAGE_SIZE; sub += HV_GUEST_PAGE_SIZE) {
+			if ((rc = set_pte(e, dst + sub, prot, 0)) != HV_OK) break;
+		}
+		if (rc != HV_OK) break;
+	}
+	if (rc != HV_OK) { memcpy(g_err, e->err, sizeof(g_err)); }
 	pthread_mutex_unlock(&hv_mu);
 	return rc;
 }
@@ -446,7 +734,12 @@ int hv_mem_unmap(struct hv_engine *e, uint64_t addr, uint64_t size) {
 	for (uint64_t ipa = addr; ipa < addr + size; ipa += HV_PAGE_SIZE) {
 		for (size_t i = 0; i < e->npages; i++) {
 			if (e->pages[i].ipa != ipa) continue;
-			release_page(ipa);
+			// An aliased page borrows its source's physical memory and owns no
+			// host allocation, so it must not release the source page: doing so
+			// would free memory another live mapping still reads.
+			if (e->pages[i].shared_src == 0) {
+				release_page(ipa & ~HV_PAGE_MASK);
+			}
 			e->pages[i] = e->pages[--e->npages];
 			break;
 		}
@@ -465,18 +758,8 @@ int hv_mem_protect(struct hv_engine *e, uint64_t addr, uint64_t size, uint32_t p
 			snprintf(e->err, sizeof(e->err), "mem_protect: 0x%llx is not mapped", (unsigned long long)ipa);
 			return HV_ERR;
 		}
-		// The VM mapping is process wide and may be shared, so widen rather than
-		// replace: any engine that asked for more permission keeps it.
-		struct hv_shared_page *gp = global_page(ipa);
-		uint32_t merged = p->prot | prot | (gp ? gp->prot : 0);
-		hv_return_t r = hv_vm_protect(ipa, HV_PAGE_SIZE, flags_for(merged));
-		if (r != HV_SUCCESS) {
-			pthread_mutex_unlock(&hv_mu);
-			snprintf(e->err, sizeof(e->err), "hv_vm_protect(0x%llx): hv error 0x%x", (unsigned long long)ipa, (unsigned)r);
-			return HV_ERR;
-		}
-		p->prot = merged;
-		if (gp) gp->prot = merged;
+		// Stage-2 stays RWX; the per-4KiB stage-1 PTE is authoritative.
+		p->prot = prot;
 	}
 	pthread_mutex_unlock(&hv_mu);
 	return HV_OK;
@@ -538,35 +821,6 @@ int hv_mem_read(struct hv_engine *e, uint64_t addr, void *dst, uint64_t n) {
 // care is a stop *inside* the stub, where HV_REG_PC is the vector address and
 // ELR_EL1 is the guest address actually being returned to. unidbg's
 // reg_read_pc64 does exactly this.
-
-// Data aborts for unmapped pages are not fatal here, because the dynarmic
-// backend this must stay behaviourally compatible with never faults on guest
-// data: its read() returns zeros for an unmapped page and its write() creates
-// the page on demand. Hypervisor.framework enforces stage-2 tables for real, so
-// the equivalent is to materialise a zero-filled page when the guest touches one
-// and let the faulting instruction simply re-execute.
-//
-// Instruction fetches are deliberately NOT handled this way. dynarmic's
-// MemoryReadCode returns nullopt for an unmapped page, which raises a
-// NoExecuteFault: the run stops and the address is reported as a bad jump. If a
-// fetch were materialised instead, the guest would execute a page of zeros
-// (udf #0) and wander off, which is exactly what made the sign path diverge.
-//
-// Only translation faults are treated this way. A permission fault (the guest
-// genuinely lacks the right to access a page it did map) still surfaces, so a
-// real bug is not hidden.
-static int materialise_data_page(struct hv_engine *e, uint64_t va) {
-	uint64_t ipa = va & ~HV_PAGE_MASK;
-	if (find_page(e, ipa)) return -1; // already mapped: a permission fault, not a miss
-	// No address is excluded here. The dynarmic backend allocates a page for
-	// any address a write touches, including 0 (page(va, true) is reached with
-	// va == 0 and succeeds), and guest code demonstrably relies on that: the
-	// sign path stores through a null pointer and keeps going. Rejecting low
-	// addresses would fault where dynarmic silently succeeds.
-	//
-	// map_locked, not hv_mem_map: the caller is hv_emu_start, which holds hv_mu.
-	return map_locked(e, ipa, HV_PAGE_SIZE, 1u | 2u); // read | write
-}
 
 static uint64_t read_pc(struct hv_engine *e) {
 	uint64_t pc = 0;
@@ -728,7 +982,7 @@ int hv_emu_start(struct hv_engine *e, uint64_t begin, uint64_t until) {
 		memcpy(g_err, e->err, sizeof(g_err));
 		return HV_ERR_RUN;
 	}
-	if (set_hcr_el2_dc(e) != HV_OK) {
+	if (enable_stage1_control(e) != HV_OK) {
 		memcpy(g_err, e->err, sizeof(g_err));
 		return HV_ERR_RUN;
 	}
@@ -758,11 +1012,8 @@ int hv_emu_start(struct hv_engine *e, uint64_t begin, uint64_t until) {
 	for (;;) {
 		// SP_EL0/CPACR_EL1/TPIDR_EL0/TPIDRRO_EL0 are not part of the saved
 		// context on macOS 15+, so they are re-applied before every run.
-		// HCR_EL2.DC is re-asserted before every run for the same reason
-		// SP/CPACR/TPIDR are: it is vCPU-wide state that does not survive
-		// everything the host does to the vCPU, and without it guest memory is
-		// Device and every exclusive access faults with DFSC 0x35.
-		set_hcr_el2_dc(e);
+		// Retain stage-1 translation across framework context switches.
+		if (enable_stage1_control(e) != HV_OK) { memcpy(g_err, e->err, sizeof(g_err)); rc = HV_ERR_RUN; break; }
 		if (write_vector_locked(e) != HV_OK) { rc = HV_ERR_RUN; break; }
 		hv_vcpu_set_sys_reg(e->vcpu, HV_SYS_REG_VBAR_EL1, HV_VBAR_EL1);
 		hv_vcpu_set_sys_reg(e->vcpu, HV_SYS_REG_SP_EL0, e->sp);
@@ -770,6 +1021,18 @@ int hv_emu_start(struct hv_engine *e, uint64_t begin, uint64_t until) {
 		hv_vcpu_set_sys_reg(e->vcpu, HV_SYS_REG_TPIDR_EL0, e->tpidr);
 		hv_vcpu_set_sys_reg(e->vcpu, HV_SYS_REG_TPIDRRO_EL0, e->tpidrro);
 
+		if (e->pt_dirty) {
+			uint64_t pc = 0, cpsr = 0;
+			hv_vcpu_get_reg(e->vcpu, HV_REG_PC, &pc);
+			hv_vcpu_get_reg(e->vcpu, HV_REG_CPSR, &cpsr);
+			if ((cpsr & 15) == 0) {
+				hv_vcpu_set_sys_reg(e->vcpu, HV_SYS_REG_ELR_EL1, pc);
+				hv_vcpu_set_sys_reg(e->vcpu, HV_SYS_REG_SPSR_EL1, cpsr);
+			}
+			hv_vcpu_set_reg(e->vcpu, HV_REG_CPSR, 0x3c5);
+			hv_vcpu_set_reg(e->vcpu, HV_REG_PC, HV_VBAR_EL1 + HV_TLB_STUB);
+			e->pt_dirty = 0;
+		}
 		e->in_run_call = 1;
 		hv_return_t run = hv_vcpu_run(e->vcpu);
 		e->in_run_call = 0;
@@ -816,7 +1079,7 @@ int hv_emu_start(struct hv_engine *e, uint64_t begin, uint64_t until) {
 			//
 			// EC=0 is an unknown-instruction exception, not a syscall.
 			if (((esr_el1 >> 26) & 0x3f) != EC_AA64_SVC) {
-				set_err("non-SVC guest exception: esr=0x%llx elr=0x%llx", (unsigned long long)esr_el1, (unsigned long long)elr);
+				set_err("guest fault: esr=0x%llx pc=0x%llx va=0x%llx", (unsigned long long)esr_el1, (unsigned long long)elr, (unsigned long long)far);
 				rc = HV_ERR_RUN;
 				break;
 			}
@@ -838,42 +1101,6 @@ int hv_emu_start(struct hv_engine *e, uint64_t begin, uint64_t until) {
 			continue;
 		}
 
-		// A data translation fault is materialised and the instruction
-		// retried, which is what keeps this backend compatible with dynarmic's
-		// data memory model. DFSC 0x4..0x7 are translation faults at levels
-		// 0..3. An *instruction* fetch is left to fall through to the fault
-		// report, because dynarmic stops the run on a code fetch to an unmapped
-		// page (MemoryReadCode -> nullopt -> NoExecuteFault) rather than
-		// executing the zeros a materialised page would contain.
-		if (ec == EC_DATAABORT && (syndrome & 0x3c) == 0x04) {
-			uint64_t va = e->exit->exception.virtual_address;
-			if (materialise_data_page(e, va) == 0) continue;
-			// A sparse read outside the VM's supported IPA range still follows
-			// the backend zero-fill contract. Decode only integer LDR register
-			// offset (no writeback), and require a valid matching syndrome.
-			uint64_t fault_pc = 0;
-			uint32_t opcode = 0;
-			hv_vcpu_get_reg(e->vcpu, HV_REG_PC, &fault_pc);
-			hv_mem_read(e, fault_pc, &opcode, sizeof(opcode));
-			if ((syndrome & (1ull << 24)) && !(syndrome & (1ull << 6)) &&
-			    (opcode & 0x3fe00c00u) == 0x38600800u &&
-			    ((opcode >> 30) & 3) == ((syndrome >> 22) & 3) &&
-			    (opcode & 31) == ((syndrome >> 16) & 31)) {
-				uint64_t value = 0;
-				unsigned width = 1u << ((opcode >> 30) & 3);
-				if (hv_mem_read(e, va, &value, width) == HV_OK &&
-				    ((opcode & 31) == 31 || hv_vcpu_set_reg(e->vcpu,
-				      (hv_reg_t)(HV_REG_X0 + (opcode & 31)), value) == HV_SUCCESS) &&
-				    hv_vcpu_set_reg(e->vcpu, HV_REG_PC, fault_pc + 4) == HV_SUCCESS) continue;
-			}
-			uint64_t x9 = 0, x11 = 0, rawpc = 0;
-			hv_vcpu_get_reg(e->vcpu, HV_REG_X9, &x9);
-			hv_vcpu_get_reg(e->vcpu, HV_REG_X11, &x11);
-			hv_vcpu_get_reg(e->vcpu, HV_REG_PC, &rawpc);
-			set_err("data mapping failed: pc=0x%llx va=0x%llx x9=0x%llx x11=0x%llx detail=%s", (unsigned long long)rawpc, (unsigned long long)va, (unsigned long long)x9, (unsigned long long)x11, e->err);
-			rc = HV_ERR_RUN;
-			break;
-		}
 
 		// Anything else is a fault the guest is not allowed to take. Report it
 		// with everything needed to find the instruction.

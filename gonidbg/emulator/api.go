@@ -23,8 +23,20 @@ const (
 
 // Alloc maps a fresh guest region with the given protection and returns its base.
 func (e *Emulator) Alloc(size uint64, prot int) uint64 {
-	a := e.mem.Mmap(size, prot, "alloc")
-	_ = e.be.MemMap(a, (size+0xfff)&^0xfff, prot)
+	if e == nil || e.mem == nil || e.be == nil || size == 0 || size > ^uint64(0)-0xfff {
+		return 0
+	}
+	if e.kctx != nil && !e.kctx.CanAllocateAddressSpace(size) {
+		return 0
+	}
+	a, err := e.mem.MmapChecked(size, prot, "alloc")
+	if err != nil {
+		return 0
+	}
+	if err := e.be.MemMap(a, pageUp(size), prot); err != nil {
+		e.mem.Munmap(a, pageUp(size))
+		return 0
+	}
 	return a
 }
 
@@ -34,7 +46,15 @@ func (e *Emulator) Malloc(size uint64) uint64 { return e.Alloc(size, ProtRead|Pr
 // WriteScratch copies bytes into a fresh RW region and returns the address.
 func (e *Emulator) WriteScratch(data []byte) uint64 {
 	a := e.Alloc(uint64(len(data))+16, ProtRead|ProtWrite)
-	_ = e.be.MemWrite(a, data)
+	if a == 0 {
+		return 0
+	}
+	if err := e.be.MemWrite(a, data); err != nil {
+		if e.be.MemUnmap(a, pageUp(uint64(len(data))+16)) == nil {
+			e.mem.Munmap(a, pageUp(uint64(len(data))+16))
+		}
+		return 0
+	}
 	return a
 }
 

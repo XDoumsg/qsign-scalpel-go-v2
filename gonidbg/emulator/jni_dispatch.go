@@ -45,7 +45,10 @@ const (
 	jniSetByteArrayRegion    = 208
 	jniRegisterNatives       = 215
 	jniGetJavaVM             = 219
+	jniNewWeakGlobalRef      = 226
+	jniDeleteWeakGlobalRef   = 227
 	jniExceptionCheck        = 228
+	jniGetObjectRefType      = 232
 )
 
 var jniNames = map[int]string{
@@ -69,5 +72,6 @@ var jniNames = map[int]string{
 	184: "GetByteArrayElements", 192: "ReleaseByteArrayElements", 200: "GetByteArrayRegion",
 	208: "SetByteArrayRegion", 215: "RegisterNatives", 217: "MonitorEnter", 218: "MonitorExit",
 	219: "GetJavaVM", 220: "GetStringRegion", 221: "GetStringUTFRegion",
+	226: "NewWeakGlobalRef", 227: "DeleteWeakGlobalRef",
 	228: "ExceptionCheck", 232: "GetObjectRefType",
 }

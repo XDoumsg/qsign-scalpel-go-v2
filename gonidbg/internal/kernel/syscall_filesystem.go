@@ -7,30 +7,84 @@ import (
 	"github.com/sisi0318/gonidbg/internal/emu"
 	"github.com/sisi0318/gonidbg/internal/memory"
 	"github.com/sisi0318/gonidbg/internal/vfs"
+	guestprofile "github.com/sisi0318/gonidbg/profile"
+	"path"
 	"time"
 )
 
 func sysMkdirat(c *Context, a [6]uint64) int64 {
-	path := c.readCStr(a[1])
-	if c.VFS != nil && c.VFS.IsDir(path) {
-		if c.Verbose {
-			fmt.Printf("[mkdirat] %q -> EEXIST\n", path)
-		}
+	name, e := c.filePathAt(a[0], c.readCStr(a[1]))
+	if e != 0 {
+		return e
+	}
+	dir, err := c.directory(name)
+	if err != nil && errnoFromError(err, ENOENT) != ENOENT {
+		return -int64(errnoFromError(err, ENOENT))
+	}
+	if dir != nil {
 		return -EEXIST
 	}
-	if c.dirs == nil {
-		c.dirs = map[string]bool{}
+	if _, _, err := c.resolveFile(name); err == nil {
+		return -EEXIST
+	} else if errnoFromError(err, ENOENT) != ENOENT {
+		return -int64(errnoFromError(err, ENOENT))
 	}
-	c.dirs[path] = true
-	if c.Verbose {
-		fmt.Printf("[mkdirat] %q -> 0\n", path)
+	if e := c.requireDirectory(path.Dir(name)); e != 0 {
+		return e
 	}
+	f := c.newFileObject(name, nil)
+	f.dir, f.relocated = true, true
 	return 0
 }
 
 func sysRenameat(c *Context, a [6]uint64) int64 {
-	oldPath := c.readCStr(a[1])
-	newPath := c.readCStr(a[3])
+	oldPath, errOld := c.filePathAt(a[0], c.readCStr(a[1]))
+	newPath, errNew := c.filePathAt(a[2], c.readCStr(a[3]))
+	if errOld != 0 {
+		return errOld
+	}
+	if errNew != 0 {
+		return errNew
+	}
+	sourceDir, dirErr := c.directory(oldPath)
+	if dirErr != nil {
+		return -int64(errnoFromError(dirErr, ENOENT))
+	}
+	if sourceDir != nil {
+		return c.renameDirectory(sourceDir, newPath)
+	}
+	destDir, dirErr := c.directory(newPath)
+	if dirErr != nil && errnoFromError(dirErr, ENOENT) != ENOENT {
+		return -int64(errnoFromError(dirErr, ENOENT))
+	}
+	if destDir != nil {
+		return -21
+	}
+	object, _, err := c.resolveFile(oldPath)
+	if err == nil {
+		if oldPath == newPath {
+			return 0
+		}
+		dest, _, destErr := c.resolveFile(newPath)
+		if destErr != nil && errnoFromError(destErr, ENOENT) != ENOENT {
+			return -int64(errnoFromError(destErr, ENOENT))
+		}
+		if dest != nil {
+			dest.deleted = true
+		}
+		c.fileObjects[oldPath] = nil
+		c.fileObjects[newPath] = object
+		delete(c.wstore(), oldPath)
+		delete(c.wstore(), newPath)
+		object.path, object.relocated = newPath, true
+		if object.overlay {
+			c.wstore()[newPath] = object.data
+		}
+		return 0
+	}
+	if errnoFromError(err, ENOENT) != ENOENT {
+		return -int64(errnoFromError(err, ENOENT))
+	}
 	if a[1] != 0 && a[1] == a[3] {
 		c.renameProbePtr = a[1]
 		c.renameProbePath = oldPath
@@ -40,8 +94,50 @@ func sysRenameat(c *Context, a [6]uint64) int64 {
 	return -ENOENT
 }
 
-func sysUnlinkat(c *Context, _ [6]uint64) int64 {
-	return -ENOENT
+func sysUnlinkat(c *Context, a [6]uint64) int64 {
+	if a[2]&^uint64(0x200) != 0 {
+		return -EINVAL
+	}
+	name, e := c.filePathAt(a[0], c.readCStr(a[1]))
+	if e != 0 {
+		return e
+	}
+	dir, err := c.directory(name)
+	if err != nil {
+		return -int64(errnoFromError(err, ENOENT))
+	}
+	if dir != nil {
+		if a[2]&0x200 == 0 {
+			return -21
+		}
+		if name == "/" {
+			return -16
+		}
+		entries, err := c.directoryEntries(dir)
+		if err != nil {
+			return -int64(errnoFromError(err, ENOENT))
+		}
+		if len(entries) != 0 {
+			return -39
+		}
+		dir.deleted = true
+		c.fileObjects[name] = nil
+		delete(c.dirs, name)
+		return 0
+	}
+	f, _, err := c.resolveFile(name)
+	if err != nil {
+		return -int64(errnoFromError(err, ENOENT))
+	}
+	if a[2]&0x200 != 0 {
+		return -20
+	}
+	f.deleted = true
+	if c.fileObjects != nil {
+		c.fileObjects[name] = nil
+	}
+	delete(c.wstore(), name)
+	return 0
 }
 
 func sysLseek(c *Context, a [6]uint64) int64 {
@@ -62,18 +158,33 @@ func sysLseek(c *Context, a [6]uint64) int64 {
 }
 
 func sysFaccessat(c *Context, a [6]uint64) int64 {
-	path := c.readCStr(a[1])
-	if c.VFS.Exists(path) || c.dirs[path] {
+	path, e := c.filePathAt(a[0], c.readCStr(a[1]))
+	if e != 0 {
+		return e
+	}
+	dir, err := c.directory(path)
+	if err != nil {
+		return -int64(errnoFromError(err, ENOENT))
+	}
+	if dir != nil {
 		return 0
 	}
-	if _, ok := c.wstore()[path]; ok {
-		return 0
+	_, _, err = c.resolveFile(path)
+	if err != nil {
+		return -int64(errnoFromError(err, ENOENT))
 	}
-	return -ENOENT
+	return 0
 }
 
-func writeStat(c *Context, addr uint64, size int64, isDir bool) {
+func writeStat(c *Context, addr uint64, size int64, isDir bool, objects ...*fileObject) {
 	var st [128]byte
+	binary.LittleEndian.PutUint32(st[20:], 1) // st_nlink
+	if len(objects) > 0 && objects[0] != nil {
+		binary.LittleEndian.PutUint64(st[8:], objects[0].inode)
+		if objects[0].deleted {
+			binary.LittleEndian.PutUint32(st[20:], 0)
+		}
+	}
 	mode := uint32(0x81a4) // S_IFREG|0644
 	if isDir {
 		mode = 0x41ed // S_IFDIR|0755
@@ -91,52 +202,46 @@ func sysFstat(c *Context, a [6]uint64) int64 {
 		return -EBADF
 	}
 	if f.dir {
-		writeStat(c, a[1], 4096, true)
+		writeStat(c, a[1], 4096, true, f.object)
 		return 0
 	}
 	if f.chardev {
 		writeStat(c, a[1], 0, false)
 		return 0
 	}
-	writeStat(c, a[1], int64(len(c.fileData(f))), false)
+	writeStat(c, a[1], int64(len(c.fileData(f))), false, f.object)
 	return 0
 }
 
 func sysNewfstatat(c *Context, a [6]uint64) int64 {
-	path := c.readCStr(a[1])
-	if c.dirs[path] || c.VFS.IsDir(path) {
-		writeStat(c, a[2], 4096, true)
+	path, e := c.filePathAt(a[0], c.readCStr(a[1]))
+	if e != 0 {
+		return e
+	}
+	dir, err := c.directory(path)
+	if err != nil {
+		return -int64(errnoFromError(err, ENOENT))
+	}
+	if dir != nil {
+		writeStat(c, a[2], 4096, true, dir)
 		if c.Verbose {
 			fmt.Printf("[newfstatat] %q -> dir\n", path)
 		}
 		return 0
 	}
-	if (c.renameProbePtr != 0 && a[1] == c.renameProbePtr) || (c.renameProbePath != "" && (path == c.renameProbePath || path == "")) {
+	if _, known := c.fileObjects[path]; !known && ((c.renameProbePtr != 0 && a[1] == c.renameProbePtr) || (c.renameProbePath != "" && (path == c.renameProbePath || path == ""))) {
 		writeStat(c, a[2], 0, false)
 		if c.Verbose {
 			fmt.Printf("[newfstatat] %q -> rename probe placeholder\n", path)
 		}
 		return 0
 	}
-	var size int64 = -1
-	if data, err := c.VFS.Read(path); err == nil {
-		size = int64(len(data))
-	} else if w, ok := c.wstore()[path]; ok {
-		size = int64(len(w))
-	} else if err != nil {
-		errno := errnoFromError(err, ENOENT)
-		if c.Verbose {
-			fmt.Printf("[newfstatat] %q -> errno=%d\n", path, errno)
-		}
-		return -int64(errno)
+	object, data, err := c.resolveFile(path)
+	if err != nil {
+		return -int64(errnoFromError(err, ENOENT))
 	}
-	if size < 0 {
-		if c.Verbose {
-			fmt.Printf("[newfstatat] %q -> ENOENT\n", path)
-		}
-		return -ENOENT
-	}
-	writeStat(c, a[2], size, false)
+	size := int64(len(data))
+	writeStat(c, a[2], size, false, object)
 	if c.Verbose {
 		fmt.Printf("[newfstatat] %q -> size=%d\n", path, size)
 	}
@@ -174,7 +279,10 @@ func sysNanosleep(c *Context, a [6]uint64) int64 {
 
 func sysSocket(c *Context, _ [6]uint64) int64 {
 	fd := c.allocFd()
-	c.fdTable()[fd] = &openFile{path: "socket", chardev: true}
+	if fd < 0 {
+		return -24
+	}
+	c.fdTable()[fd] = &openFile{path: "socket", chardev: true, socket: &socketState{}}
 	return int64(fd)
 }
 
@@ -222,22 +330,20 @@ func sysSendto(c *Context, a [6]uint64) int64 {
 	return int64(a[2])
 }
 
-func sysPpoll(c *Context, a [6]uint64) int64 {
-	// No emulated socket peer ever becomes readable. A zero timeout tells the
-	// caller immediately; honoring its sleep would stall the sign task.
-	_ = a
-	return 0
-}
-
 func sysRecvfrom(c *Context, a [6]uint64) int64 {
 	f := c.fdTable()[int32(a[0])]
 	if f == nil {
 		return -EBADF
 	}
-	return 0
+	if f.socket == nil {
+		return -ENOTSOCK
+	}
+	// No peer/transport exists. Lack of incoming data is not peer EOF.
+	// Blocking socket receive still requires scheduler/transport support.
+	return -EAGAIN
 }
 
-func sysExit(c *Context, a [6]uint64) int64 {
+func sysExitGroup(c *Context, a [6]uint64) int64 {
 	c.Exited = true
 	c.ExitCode = int(int32(a[0]))
 	if c.Verbose {
@@ -252,16 +358,30 @@ func sysBrk(c *Context, a [6]uint64) int64 {
 		c.brkCur = BrkBase
 	}
 	want := a[0]
-	if want == 0 || want < BrkBase {
+	if want == 0 || want < BrkBase || want > ^uint64(0)-(memory.PageSize-1) {
 		return int64(c.brkCur)
 	}
 	if hi, lo := pageUp(want), pageUp(c.brkCur); hi > lo {
+		if !c.addressSpaceAllows(hi-lo, 0, 0) {
+			return int64(c.brkCur)
+		}
+		if c.Mem != nil {
+			if err := c.Mem.Map(lo, hi-lo, emu.ProtRead|emu.ProtWrite, "[heap]"); err != nil {
+				return int64(c.brkCur)
+			}
+		}
 		if err := c.B.MemMap(lo, hi-lo, emu.ProtRead|emu.ProtWrite); err != nil {
+			if c.Mem != nil {
+				c.Mem.Munmap(lo, hi-lo)
+			}
 			return int64(c.brkCur)
 		}
 	} else if hi < lo {
 		if err := c.B.MemUnmap(hi, lo-hi); err != nil {
 			return int64(c.brkCur)
+		}
+		if c.Mem != nil {
+			c.Mem.Munmap(hi, lo-hi)
 		}
 	}
 	c.brkCur = want
@@ -279,20 +399,76 @@ func (c *Context) nowTime() time.Time {
 }
 
 func sysClockGettime(c *Context, a [6]uint64) int64 {
-	now := c.nowTime()
+	var sec, nsec int64
+	// Linux clockid_t is a signed 32-bit int, even on AArch64.
+	switch int32(a[0]) {
+	case 0, 5: // REALTIME, REALTIME_COARSE
+		now := c.nowTime()
+		sec, nsec = now.Unix(), int64(now.Nanosecond())
+	case 1, 4, 6, 7: // MONOTONIC, RAW, COARSE, BOOTTIME
+		// The virtual process has no suspend or NTP adjustment model.
+		if c.timeStart.IsZero() {
+			c.timeStart = time.Now()
+		}
+		d := time.Since(c.timeStart)
+		sec, nsec = int64(d/time.Second), int64(d%time.Second)
+	case 2, 3: // PROCESS_CPUTIME_ID, THREAD_CPUTIME_ID
+		// Guest CPU time comes from measured guest work, never from the host
+		// clock: a guest that sleeps or blocks must not accrue CPU time here.
+		// When the backend cannot measure work at all (it has no WorkCounter),
+		// the explicit zero model stays in place rather than a fabricated value.
+		tid := 0
+		if c.CurrentTID != nil {
+			tid = c.CurrentTID()
+		}
+		d, ok := c.guestCPUTime(tid, int32(a[0]) == 3)
+		if !ok {
+			// No measurement available: both CPU clocks remain zero, consistent
+			// with times() and getrusage().
+			break
+		}
+		sec, nsec = int64(d/time.Second), int64(d%time.Second)
+	default:
+		return -EINVAL
+	}
+	if int32(a[0]) == 5 || int32(a[0]) == 6 {
+		nsec = nsec / 1000000 * 1000000
+	}
+	if a[1] == 0 || c.B == nil || !mappedRange(c, a[1], 16, emu.ProtWrite) {
+		return -EFAULT
+	}
 	var b [16]byte
-	binary.LittleEndian.PutUint64(b[0:], uint64(now.Unix()))
-	binary.LittleEndian.PutUint64(b[8:], uint64(now.Nanosecond()))
-	c.B.MemWrite(a[1], b[:])
+	binary.LittleEndian.PutUint64(b[0:], uint64(sec))
+	binary.LittleEndian.PutUint64(b[8:], uint64(nsec))
+	if err := c.B.MemWrite(a[1], b[:]); err != nil {
+		return -EFAULT
+	}
 	return 0
 }
 
 func sysGettimeofday(c *Context, a [6]uint64) int64 {
+	if a[0] != 0 && !mappedRange(c, a[0], 16, emu.ProtWrite) {
+		return -EFAULT
+	}
+	if a[1] != 0 && !mappedRange(c, a[1], 8, emu.ProtWrite) {
+		return -EFAULT
+	}
 	now := c.nowTime()
 	var b [16]byte
 	binary.LittleEndian.PutUint64(b[0:], uint64(now.Unix()))
 	binary.LittleEndian.PutUint64(b[8:], uint64(now.Nanosecond()/1000)) // usec
-	c.B.MemWrite(a[0], b[:])
+	if a[0] != 0 {
+		if err := c.B.MemWrite(a[0], b[:]); err != nil {
+			return -EFAULT
+		}
+	}
+	if a[1] != 0 {
+		// Linux legacy timezone struct: minuteswest=0, dsttime=0 (UTC).
+		var timezone [8]byte
+		if err := c.B.MemWrite(a[1], timezone[:]); err != nil {
+			return -EFAULT
+		}
+	}
 	return 0
 }
 
@@ -309,30 +485,79 @@ func sysGetrandom(c *Context, a [6]uint64) int64 {
 }
 
 func sysMunmap(c *Context, a [6]uint64) int64 {
-	c.Mem.Munmap(a[0], a[1])
-	c.B.MemUnmap(a[0], pageUp(a[1]))
+	addr, size := a[0], a[1]
+	if addr%memory.PageSize != 0 || size == 0 || size > ^uint64(0)-(memory.PageSize-1) {
+		return -EINVAL
+	}
+	size = pageUp(size)
+	if addr+size < addr {
+		return -EINVAL
+	}
+	// Linux permits holes. Backends may reject them, so unmap only live
+	// intersections. Commit each successful backend operation to the ledger.
+	regions := append([]memory.Region(nil), c.Mem.Regions()...)
+	for _, r := range regions {
+		lo, hi := addr, addr+size
+		if lo < r.Addr {
+			lo = r.Addr
+		}
+		if hi > r.End() {
+			hi = r.End()
+		}
+		if lo >= hi {
+			continue
+		}
+		// Shared mappings are detached from their shared object, which flushes the
+		// buffer back to the file once its last mapping goes away. They were never
+		// private backend mappings, so they must not take the private unmap path.
+		if shared, err := c.unmapShared(lo, hi-lo); err != nil {
+			return -5 // EIO: the shared buffer could not be written back
+		} else if shared {
+			c.Mem.Munmap(lo, hi-lo)
+			c.unmapFileBacking(lo, hi-lo)
+			continue
+		}
+		if err := c.B.MemUnmap(lo, hi-lo); err != nil {
+			return -EINVAL
+		}
+		c.Mem.Munmap(lo, hi-lo)
+		c.unmapFileBacking(lo, hi-lo)
+	}
 	return 0
 }
 
 func sysMprotect(c *Context, a [6]uint64) int64 {
-	// Page-granular protect on the backend; mem.Space bookkeeping is best-effort
-	// (bionic protects sub-ranges of larger mappings, e.g. thread stack guards).
-	addr := a[0]
-	size := a[1]
+	addr, size := a[0], a[1]
+	if addr%memory.PageSize != 0 || a[2]&^uint64(7) != 0 {
+		return -EINVAL
+	}
+	if size == 0 {
+		return 0
+	}
+	if size > ^uint64(0)-(memory.PageSize-1) {
+		return -12
+	} // ENOMEM
+	size = pageUp(size)
+	if !mappedRange(c, addr, size, 0) {
+		return -12
+	}
 	prot := int(a[2])
 	if region, ok := c.Mem.Find(addr); ok && isModuleRegion(region) && prot&emu.ProtExec == 0 {
 		return -EINVAL
 	}
-	_ = c.Mem.Protect(addr, size, prot)
-	if err := c.B.MemProtect(addr&^0xfff, pageUp(size), prot); err != nil {
+	if err := c.B.MemProtect(addr, size, prot); err != nil {
 		return -EPERM
+	}
+	// Coverage was validated above; commit bookkeeping only after the backend.
+	if err := c.Mem.Protect(addr, size, prot); err != nil {
+		return -12
 	}
 	return 0
 }
 
 func isModuleRegion(region memory.Region) bool {
 	switch region.Desc {
-	case "alloc", "mmap", "mmap-fixed", "[stack]", "[tls]":
+	case "alloc", "mmap", "mmap-fixed", "mmap-anonymous", "[stack]", "[tls]":
 		return false
 	}
 	return region.Desc != ""
@@ -352,25 +577,27 @@ func pageUp(x uint64) uint64 { return (x + 0xfff) &^ 0xfff }
 func sysUname(c *Context, a [6]uint64) int64 {
 	var buf [6 * 65]byte
 	set := func(i int, s string) { copy(buf[i*65:i*65+64], s) }
-	set(0, "Linux")
-	set(1, "localhost")
-	set(2, "4.14.117-gonidbg")
-	set(3, "#1 SMP PREEMPT")
-	set(4, "aarch64")
-	set(5, "localdomain")
+	for i, field := range guestprofile.Uname() {
+		set(i, field)
+	}
 	c.B.MemWrite(a[0], buf[:])
 	return 0
 }
 
 func sysSysinfo(c *Context, a [6]uint64) int64 {
-	var st [128]byte
+	if a[0] == 0 || !mappedRange(c, a[0], 112, emu.ProtWrite) {
+		return -EFAULT
+	}
+	var st [112]byte
 	put := func(off int, v uint64) { binary.LittleEndian.PutUint64(st[off:], v) }
 	put(0, 1000)                               // uptime (s)
 	put(32, 4*1024*1024*1024)                  // totalram
 	put(40, 2*1024*1024*1024)                  // freeram
 	binary.LittleEndian.PutUint16(st[80:], 64) // procs
 	binary.LittleEndian.PutUint32(st[104:], 1) // mem_unit (bytes)
-	c.B.MemWrite(a[0], st[:])
+	if err := c.B.MemWrite(a[0], st[:]); err != nil {
+		return -EFAULT
+	}
 	return 0
 }
 
@@ -402,18 +629,32 @@ func sysGetdents64(c *Context, a [6]uint64) int64 {
 		return -EBADF
 	}
 	if !f.dir {
+		return -20
+	}
+	if f.pos < 0 {
 		return -EINVAL
 	}
+	if f.object != nil {
+		entries, err := c.directoryEntries(f.object)
+		if err != nil {
+			return -int64(errnoFromError(err, ENOENT))
+		}
+		f.entries = entries
+	}
 	data := encodeDirents64(f.entries)
+	c.stampDirectoryInodes(f, data)
 	if f.pos >= int64(len(data)) {
 		if c.Verbose {
 			fmt.Printf("[getdents64] %q -> EOF\n", f.path)
 		}
 		return 0
 	}
-	limit := int(a[2])
-	if limit <= 0 {
-		return 0
+	limit := len(data)
+	if a[2] < uint64(limit) {
+		limit = int(a[2])
+	}
+	if limit == 0 {
+		return -EINVAL
 	}
 	remaining := data[f.pos:]
 	n := len(remaining)
@@ -426,7 +667,12 @@ func sysGetdents64(c *Context, a [6]uint64) int64 {
 		}
 		return -EINVAL
 	}
-	c.B.MemWrite(a[1], remaining[:n])
+	if !mappedRange(c, a[1], uint64(n), emu.ProtWrite) {
+		return -EFAULT
+	}
+	if err := c.B.MemWrite(a[1], remaining[:n]); err != nil {
+		return -EFAULT
+	}
 	f.pos += int64(n)
 	if c.Verbose {
 		fmt.Printf("[getdents64] %q -> %d/%d bytes\n", f.path, n, len(data))
@@ -441,7 +687,8 @@ func encodeDirents64(entries []vfs.DirEntry) []byte {
 	var out []byte
 	for _, entry := range all {
 		name := []byte(entry.Name)
-		reclen := uint16((24 + len(name) + 7) &^ 7)
+		// linux_dirent64 has 19 header bytes, a NUL terminator, then 8-byte alignment.
+		reclen := uint16((20 + len(name) + 7) &^ 7)
 		start := len(out)
 		out = append(out, make([]byte, reclen)...)
 		binary.LittleEndian.PutUint64(out[start:], 0)
@@ -474,23 +721,83 @@ func sysGetcwd(c *Context, a [6]uint64) int64 {
 	if uint64(len(cwd)) > a[1] {
 		return -ERANGE
 	}
-	c.B.MemWrite(a[0], cwd)
+	if a[0] == 0 || !mappedRange(c, a[0], uint64(len(cwd)), emu.ProtWrite) {
+		return -EFAULT
+	}
+	if err := c.B.MemWrite(a[0], cwd); err != nil {
+		return -EFAULT
+	}
 	return int64(len(cwd))
 }
 
 func sysPrlimit64(c *Context, a [6]uint64) int64 {
+	// ARM64 pid_t/resource arguments are 32-bit, even in 64-bit registers.
+	resource := uint32(a[1])
+	if resource >= 16 { // Linux RLIM_NLIMITS
+		return -EINVAL
+	}
+	pid := int(int32(a[0]))
+	if pid != 0 {
+		exists := pid > 0 && (pid == c.Pid || int64(pid) == c.tid())
+		if c.ThreadExists != nil {
+			exists = pid > 0 && c.ThreadExists(pid)
+		}
+		if !exists {
+			return -3 // ESRCH: only guest tasks exist in this model.
+		}
+	}
+	if newLimit := a[2]; newLimit != 0 {
+		if c.B == nil || !mappedRange(c, newLimit, 16, 1) {
+			return -EFAULT
+		}
+		b, err := c.B.MemRead(newLimit, 16)
+		if err != nil || len(b) != 16 {
+			return -EFAULT
+		}
+		newSoft := binary.LittleEndian.Uint64(b[:8])
+		newHard := binary.LittleEndian.Uint64(b[8:])
+		if newSoft > newHard {
+			return -EINVAL
+		}
+		current, supported := c.ResourceLimit(resource)
+		if !supported {
+			return -ENOSYS
+		}
+		if newHard > current.Hard && c.uid() != 0 {
+			return -EPERM
+		}
+		if old := a[3]; old != 0 {
+			if !mappedRange(c, old, 16, 2) {
+				return -EFAULT
+			}
+			var out [16]byte
+			binary.LittleEndian.PutUint64(out[0:], current.Soft)
+			binary.LittleEndian.PutUint64(out[8:], current.Hard)
+			if err := c.B.MemWrite(old, out[:]); err != nil {
+				return -EFAULT
+			}
+		}
+		if c.resourceLimits == nil {
+			c.resourceLimits = make(map[uint32]ResourceLimit)
+		}
+		c.resourceLimits[resource] = ResourceLimit{Soft: newSoft, Hard: newHard}
+		return 0
+	}
+	limit, supported := c.ResourceLimit(resource)
+	if !supported {
+		return -ENOSYS
+	}
+	cur, max := limit.Soft, limit.Hard
 	if old := a[3]; old != 0 {
-		cur, max := ^uint64(0), ^uint64(0) // RLIM_INFINITY
-		switch a[1] {
-		case 3: // RLIMIT_STACK
-			cur, max = 8*1024*1024, 8*1024*1024
-		case 7: // RLIMIT_NOFILE
-			cur, max = 1024, 4096
+		if c.B == nil || !mappedRange(c, old, 16, 2) {
+			return -EFAULT
 		}
 		var b [16]byte
 		binary.LittleEndian.PutUint64(b[0:], cur)
 		binary.LittleEndian.PutUint64(b[8:], max)
-		c.B.MemWrite(old, b[:])
+		if err := c.B.MemWrite(old, b[:]); err != nil {
+			return -EFAULT
+		}
 	}
 	return 0
 }

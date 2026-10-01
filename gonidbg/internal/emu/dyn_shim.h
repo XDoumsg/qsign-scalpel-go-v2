@@ -47,6 +47,14 @@ int dyn_reg_write(dyn_engine *e, int regid, uint64_t val);
 int dyn_read_gpregs(dyn_engine *e, uint64_t *out);
 
 int dyn_mem_map(dyn_engine *e, uint64_t addr, uint64_t size, uint32_t prot);
+// Shared buffers: dsh_alloc returns page-aligned host memory that several guest
+// mappings can be aliased onto (real MAP_SHARED). The caller owns the buffer;
+// dsh_free must be called after every aliasing mapping is unmapped.
+void *dsh_alloc(uint64_t size);
+void  dsh_free(void *p);
+// dyn_mem_alias points guest [addr,addr+size) at host. Stores through the guest
+// are then visible in host and in every other alias of it.
+int dyn_mem_alias(dyn_engine *e, uint64_t addr, void *host, uint64_t size, uint32_t prot);
 int dyn_mem_unmap(dyn_engine *e, uint64_t addr, uint64_t size);
 int dyn_mem_protect(dyn_engine *e, uint64_t addr, uint64_t size, uint32_t prot);
 int dyn_mem_write(dyn_engine *e, uint64_t addr, const void *p, uint64_t n);
@@ -57,6 +65,13 @@ int dyn_mem_copy(dyn_engine *e, uint64_t dst, uint64_t src, uint64_t n);
 // deliberate no-execute fault), when dyn_emu_stop is called from a callback, or
 // returns DYN_ERR_RUN if the instruction budget is exhausted.
 int dyn_emu_start(dyn_engine *e, uint64_t begin, uint64_t until);
+
+// Guest-work accounting. dyn_instrs is a monotonic count of executed work (the
+// JIT's accumulated cycle count, since dynarmic reports no literal instruction
+// counter). dyn_has_instrs is 0 when cycle counting is off, in which case a zero
+// count means "not measured" rather than "no work".
+uint64_t dyn_instrs(dyn_engine *e);
+int      dyn_has_instrs(dyn_engine *e);
 int dyn_emu_stop(dyn_engine *e);
 
 // dyn_flush_cache drops all compiled blocks (call after patching guest code).

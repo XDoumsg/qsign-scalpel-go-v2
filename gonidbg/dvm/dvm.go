@@ -28,12 +28,30 @@ type Object struct {
 	Value any // Go-side payload: string, []byte, int64, *Class, or arbitrary
 }
 
+type refKind uint8
+
+const (
+	refLocal refKind = iota
+	refGlobal
+	refWeakGlobal
+)
+
+type objectRef struct {
+	obj   *Object
+	kind  refKind
+	frame *localRefFrame
+}
+
 // Class is a resolved Java class plus its registered methods/fields.
 type Class struct {
-	Name    string
-	Super   *Class
-	methods map[string]*Method // key: "name(sig)"
-	fields  map[string]*Field
+	Name        string
+	Super       *Class
+	Interfaces  []*Class           // Directly implemented or extended interfaces.
+	AccessFlags uint32             // DEX/JVM class access flags, including ACC_INTERFACE.
+	Component   *Class             // Array component, including primitive descriptor classes.
+	primitive   bool               // Explicit kind; a reference class may also be named I or B.
+	methods     map[string]*Method // key: "name(sig)"
+	fields      map[string]*Field
 }
 
 type Method struct {
@@ -86,23 +104,40 @@ type Jni interface {
 }
 
 // VM is the JavaVM: class registry + handle table.
+// LocalRefState is the per-native-thread local-reference state. It is opaque
+// to callers so a scheduler can save and restore it around a guest thread slice.
+type LocalRefState struct {
+	root *localRefFrame
+	cur  *localRefFrame
+}
+
+type localRefFrame struct {
+	refs     map[Ref]struct{}
+	capacity int
+	parent   *localRefFrame
+}
+
 type VM struct {
-	mu      sync.Mutex
-	classes map[string]*Class
-	objs    map[Ref]*Object
-	nextRef Ref
-	nextID  Ref
-	jni     Jni
+	mu            sync.Mutex
+	classes       map[string]*Class
+	primitives    map[string]*Class // Separate namespace from reference class names.
+	objs          map[Ref]objectRef
+	nextRef       Ref
+	nextID        Ref
+	jni           Jni
+	local         *LocalRefState
 	pendingExc    bool
 	pendingExcObj *Object
 }
 
 func NewVM() *VM {
+	root := &localRefFrame{capacity: 16}
 	return &VM{
 		classes: map[string]*Class{},
-		objs:    map[Ref]*Object{},
+		objs:    map[Ref]objectRef{},
 		nextRef: 0x100, // start handles away from 0/low ints
 		nextID:  0x7000_0001,
+		local:   &LocalRefState{root: root, cur: root},
 	}
 }
 
@@ -113,6 +148,10 @@ func (vm *VM) Jni() Jni     { return vm.jni }
 func (vm *VM) ResolveClass(name string, super ...*Class) *Class {
 	vm.mu.Lock()
 	defer vm.mu.Unlock()
+	return vm.resolveClassLocked(name, super...)
+}
+
+func (vm *VM) resolveClassLocked(name string, super ...*Class) *Class {
 	if c, ok := vm.classes[name]; ok {
 		return c
 	}
@@ -121,27 +160,26 @@ func (vm *VM) ResolveClass(name string, super ...*Class) *Class {
 		c.Super = super[0]
 	}
 	vm.classes[name] = c
+	vm.applyBuiltinClassDefaultsLocked(c, len(super) == 0)
+	if len(name) > 1 && name[0] == '[' {
+		c.Component = vm.resolveDescriptorLocked(name[1:])
+		c.Super = vm.resolveClassLocked("java/lang/Object")
+		c.Interfaces = []*Class{vm.resolveClassLocked("java/lang/Cloneable"), vm.resolveClassLocked("java/io/Serializable")}
+	}
 	return c
 }
 
-// NewObject boxes a Go value as an instance of cls and returns a handle.
+// NewObject boxes a Go value as an instance of cls and returns a local handle.
 func (vm *VM) NewObject(cls *Class, value any) Ref {
-	vm.mu.Lock()
-	defer vm.mu.Unlock()
-	r := vm.nextRef
-	vm.nextRef++
-	vm.objs[r] = &Object{Class: cls, Value: value}
-	return r
+	return vm.Box(&Object{Class: cls, Value: value})
 }
 
-// Box registers an already-constructed Object and returns a fresh handle.
+// Box registers an already-constructed Object and returns a fresh local handle.
+// A nil object is represented by the JNI null reference (0).
 func (vm *VM) Box(o *Object) Ref {
 	vm.mu.Lock()
 	defer vm.mu.Unlock()
-	r := vm.nextRef
-	vm.nextRef++
-	vm.objs[r] = o
-	return r
+	return vm.newRefLocked(o, refLocal)
 }
 
 // Deref resolves a handle back to its object (nil for 0/unknown).
@@ -151,7 +189,7 @@ func (vm *VM) Deref(r Ref) *Object {
 	}
 	vm.mu.Lock()
 	defer vm.mu.Unlock()
-	return vm.objs[r]
+	return vm.objs[r].obj
 }
 
 // ThrowException records a pending JNI exception and returns the boxed object.

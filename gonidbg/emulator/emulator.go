@@ -7,6 +7,7 @@ import (
 	"github.com/sisi0318/gonidbg/internal/loader"
 	"github.com/sisi0318/gonidbg/internal/memory"
 	"github.com/sisi0318/gonidbg/internal/vfs"
+	"io"
 	"math/rand"
 )
 
@@ -18,6 +19,9 @@ type Config struct {
 	// DT_INIT/init_array run, and JNI_OnLoad if exported). Empty = boot bionic
 	// only; load libraries yourself with LoadLibrary.
 	SOPath string
+	// ModuleGuestPath maps a module basename to its Android path before init.
+	// Empty results retain basename-only dladdr behavior.
+	ModuleGuestPath func(name string) string
 	// JNI is the Java callback handler the guest's JNIEnv calls dispatch to.
 	// nil = dvm.AbstractJni{} (everything returns null/0). Implement dvm.Jni (or
 	// embed dvm.AbstractJni and override a few methods) to model the Java side.
@@ -32,8 +36,8 @@ type Config struct {
 	Pid int
 	// PPid reported to the guest (getppid, /proc/self/status). 0 = a default.
 	PPid int
-	// RandomSeed / UID / ResolveRandomDevices / Trace / DirResolver are legacy
-	// compatibility knobs used by the qsign runtime layer.
+	// RandomSeed pins the per-emulator random stream when nonempty. Empty uses
+	// cryptographically secure host entropy. Seeded output is for reproducibility.
 	RandomSeed           string
 	UID                  int32
 	ResolveRandomDevices bool
@@ -86,6 +90,11 @@ type Module struct {
 	Name string
 	Base uint64
 	Img  *loader.Image
+	// Guest path is optional; never derive it from the host Image.Path.
+	GuestPath string
+	// fileIdentity retains the inode resolved at load time, not a path lookup.
+	fileIdentity *kernel.FileIdentity
+	dlStrings    map[string]uint64
 }
 
 type DirEntry struct {
@@ -102,29 +111,31 @@ type Emulator struct {
 	fs     *vfs.VFS
 	kctx   *kernel.Context
 	errno  uint64
+	random io.Reader // shared by auxv and all guest random reads
 
-	modules  []*Module
-	main     *Module           // the Config.SOPath module, if any
-	syms     map[string]uint64 // global export table
-	nextBase uint64
-	nextStub uint64
-	stubs    map[uint64]string // svc addr -> import/JNI name
-	stubHits map[string]int
-	scCount  int // syscalls in current CallFunc (runaway guard)
+	modules           []*Module
+	main              *Module           // the Config.SOPath module, if any
+	syms              map[string]uint64 // global export table
+	nextBase          uint64
+	nextStub          uint64
+	stubs             map[uint64]string // svc addr -> import/JNI name
+	stubHits          map[string]int
+	scCount           int               // syscalls in current CallFunc (runaway guard)
+	phdrCallSnapshots map[uint64]uint64 // main-thread snapshots owned by the active top-level CallFunc
 
-	jniEnv      uint64         // guest JNIEnv* (points to a stub function table)
-	javaVM      uint64         // guest JavaVM*
-	getEnvStub  uint64         // JavaVM->GetEnv svc stub (special-cased)
-	jniDispatch map[uint64]int // JNIEnv stub addr -> JNINativeInterface index
-	classRefs   map[string]dvm.Ref
-	classMeta   *dvm.Class             // java/lang/Class
-	natives     map[string]uint64      // "class.name+sig" -> registered native fn ptr
-	methods     map[dvm.Ref]*methodRef // jmethodID -> (class, method)
-	fields      map[dvm.Ref]*fieldRef  // jfieldID -> (class, field)
-	classFilter map[string]bool        // FindClass allow-set (nil = allow all)
-	classDeny   map[string]bool        // FindClass deny-set (nil = allow all)
-	arrayPins   map[uint64]dvm.Ref     // GetByteArrayElements ptr -> array ref (copy-back)
-	pendingExc  bool                   // a pending JNI exception (Throw/ThrowNew)
+	jniEnv        uint64         // guest JNIEnv* (points to a stub function table)
+	javaVM        uint64         // guest JavaVM*
+	getEnvStub    uint64         // JavaVM->GetEnv svc stub (special-cased)
+	jniDispatch   map[uint64]int // JNIEnv stub addr -> JNINativeInterface index
+	classRefs     map[string]dvm.Ref
+	classMeta     *dvm.Class              // java/lang/Class
+	natives       map[string]uint64       // "class.name+sig" -> registered native fn ptr
+	methods       map[dvm.Ref]*methodRef  // jmethodID -> (class, method)
+	fields        map[dvm.Ref]*fieldRef   // jfieldID -> (class, field)
+	classFilter   map[string]bool         // FindClass allow-set (nil = allow all)
+	classDeny     map[string]bool         // FindClass deny-set (nil = allow all)
+	arrayPins     map[uint64]dvm.Ref      // GetByteArrayElements ptr -> array ref (copy-back)
+	stringUTFPins map[uint64]stringUTFPin // GetStringUTFChars ptr -> retained string and mapping
 
 	hostByName map[string]hostFn // libc funcs we implement in Go (override bionic)
 	hostImpl   map[uint64]hostFn // svc addr -> host impl
@@ -133,15 +144,19 @@ type Emulator struct {
 	auxv       map[uint64]uint64 // Linux auxiliary vector values
 
 	// cooperative scheduler state (see scheduler.go)
-	fibers      []*fiber // pthread_create'd threads
-	curFiber    *fiber   // fiber currently in a slice (nil = main thread)
-	nextFiberID int
-	threadCap   int    // per-slice syscall budget for the running fiber (0 = main)
-	threadOps   int    // syscalls serviced in the current slice
-	yieldReason int    // why the current slice stopped (yield*)
-	yieldAddr   uint64 // futex uaddr the fiber parked on
-	mainYield   bool   // top-level CallFunc should pause and run fibers
-	loadRand    *rand.Rand
+	fibers            []*fiber // pthread_create'd threads
+	curFiber          *fiber   // fiber currently in a slice (nil = main thread)
+	nextFiberID       int
+	threadCap         int    // per-slice syscall budget for the running fiber (0 = main)
+	threadOps         int    // syscalls serviced in the current slice
+	yieldReason       int    // why the current slice stopped (yield*)
+	yieldAddr         uint64 // futex uaddr the fiber parked on
+	mainYield         bool   // top-level CallFunc should pause and run fibers
+	mainExited        bool
+	mainPoll          *pendingPoll
+	mainJoin          *threadJoin
+	mainClearChildTID uint64
+	loadRand          *rand.Rand
 }
 
 type hostFn func(e *Emulator, b emu.Backend)

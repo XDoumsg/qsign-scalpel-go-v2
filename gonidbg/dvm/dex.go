@@ -71,13 +71,7 @@ func (vm *VM) LoadDex(d []byte) (n int, err error) {
 		return string(d[start:p]) // MUTF-8 ~= UTF-8 for identifier text
 	}
 	typeDesc := func(typeIdx uint32) string { return str(u32(typeIdsOff + typeIdx*4)) }
-	// "Lpkg/Class;" -> "pkg/Class"; primitives/arrays kept as-is.
-	descToName := func(s string) string {
-		if len(s) > 2 && s[0] == 'L' && s[len(s)-1] == ';' {
-			return s[1 : len(s)-1]
-		}
-		return s
-	}
+
 	// proto -> JNI signature "(params)ret" (raw descriptors, as JNI expects).
 	protoSig := func(protoIdx uint32) string {
 		base := protoIdsOff + protoIdx*12
@@ -100,7 +94,7 @@ func (vm *VM) LoadDex(d []byte) (n int, err error) {
 		clsIdx := uint32(le.Uint16(d[base:]))
 		protoIdx := uint32(le.Uint16(d[base+2:]))
 		nameIdx := u32(base + 4)
-		cls := vm.ResolveClass(descToName(typeDesc(clsIdx)))
+		cls := vm.ResolveDescriptor(typeDesc(clsIdx))
 		cls.MethodID(vm, str(nameIdx), protoSig(protoIdx), false)
 	}
 	// Register every referenced field, grouped by its defining class.
@@ -109,17 +103,32 @@ func (vm *VM) LoadDex(d []byte) (n int, err error) {
 		clsIdx := uint32(le.Uint16(d[base:]))
 		typeIdx := uint32(le.Uint16(d[base+2:]))
 		nameIdx := u32(base + 4)
-		cls := vm.ResolveClass(descToName(typeDesc(clsIdx)))
+		cls := vm.ResolveDescriptor(typeDesc(clsIdx))
 		cls.FieldID(vm, str(nameIdx), typeDesc(typeIdx), false)
 	}
-	// Class defs carry the superclass relationship.
+	// Class defs carry access flags, superclass and direct interface relationships.
 	for i := uint32(0); i < classDefsSize; i++ {
 		base := classDefsOff + i*32
 		clsIdx := u32(base)
+		accessFlags := u32(base + 4)
 		superIdx := u32(base + 8)
-		cls := vm.ResolveClass(descToName(typeDesc(clsIdx)))
+		interfacesOff := u32(base + 12)
+		cls := vm.ResolveDescriptor(typeDesc(clsIdx))
+		cls.AccessFlags = accessFlags
 		if superIdx != dexNoIndex {
-			cls.Super = vm.ResolveClass(descToName(typeDesc(superIdx)))
+			cls.Super = vm.ResolveDescriptor(typeDesc(superIdx))
+		} else {
+			cls.Super = nil
+		}
+		cls.Interfaces = nil
+		if interfacesOff != 0 {
+			count := u32(interfacesOff)
+			for j := uint32(0); j < count; j++ {
+				ti := uint32(le.Uint16(d[interfacesOff+4+j*2:]))
+				iface := vm.ResolveDescriptor(typeDesc(ti))
+				iface.AccessFlags |= AccInterface
+				cls.Interfaces = append(cls.Interfaces, iface)
+			}
 		}
 	}
 	return int(classDefsSize), nil

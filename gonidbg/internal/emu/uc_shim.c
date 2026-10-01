@@ -34,6 +34,9 @@ typedef uc_err (*pf_close)(uc_engine *);
 typedef uc_err (*pf_reg_read)(uc_engine *, int, void *);
 typedef uc_err (*pf_reg_write)(uc_engine *, int, const void *);
 typedef uc_err (*pf_mem_map)(uc_engine *, uint64_t, size_t, uint32_t);
+// uc_mem_map_ptr places a guest range on caller-owned host memory, which is the
+// only way to make two guest ranges observe the same bytes (real MAP_SHARED).
+typedef uc_err (*pf_mem_map_ptr)(uc_engine *, uint64_t, size_t, uint32_t, void *);
 typedef uc_err (*pf_mem_unmap)(uc_engine *, uint64_t, size_t);
 typedef uc_err (*pf_mem_protect)(uc_engine *, uint64_t, size_t, uint32_t);
 typedef uc_err (*pf_mem_write)(uc_engine *, uint64_t, const void *, size_t);
@@ -53,6 +56,7 @@ typedef uc_err (*pf_ctx_free)(uc_context *);
 static pf_open P_open; static pf_close P_close;
 static pf_reg_read P_rr; static pf_reg_write P_rw;
 static pf_mem_map P_map; static pf_mem_unmap P_unmap; static pf_mem_protect P_prot;
+static pf_mem_map_ptr P_mapptr;
 static pf_mem_write P_mw; static pf_mem_read P_mr;
 static pf_emu_start P_start; static pf_emu_stop P_stop;
 static pf_hook_add P_hadd; static pf_hook_del P_hdel;
@@ -68,6 +72,7 @@ int ucs_load(const char *path) {
 	P_rr=uc_reg_read;      P_rw=uc_reg_write;
 	P_map=(pf_mem_map)uc_mem_map;      P_unmap=(pf_mem_unmap)uc_mem_unmap;
 	P_prot=(pf_mem_protect)uc_mem_protect;
+	P_mapptr=(pf_mem_map_ptr)uc_mem_map_ptr;
 	P_mw=(pf_mem_write)uc_mem_write;   P_mr=(pf_mem_read)uc_mem_read;
 	P_start=uc_emu_start;  P_stop=uc_emu_stop;
 	P_hadd=uc_hook_add;    P_hdel=uc_hook_del;
@@ -117,6 +122,7 @@ int ucs_load(const char *path) {
 	P_rr=(pf_reg_read)dlfn(h,"uc_reg_read");  P_rw=(pf_reg_write)dlfn(h,"uc_reg_write");
 	P_map=(pf_mem_map)dlfn(h,"uc_mem_map");   P_unmap=(pf_mem_unmap)dlfn(h,"uc_mem_unmap");
 	P_prot=(pf_mem_protect)dlfn(h,"uc_mem_protect");
+	P_mapptr=(pf_mem_map_ptr)dlfn(h,"uc_mem_map_ptr"); // optional; absent -> no aliasing
 	P_mw=(pf_mem_write)dlfn(h,"uc_mem_write"); P_mr=(pf_mem_read)dlfn(h,"uc_mem_read");
 	P_start=(pf_emu_start)dlfn(h,"uc_emu_start"); P_stop=(pf_emu_stop)dlfn(h,"uc_emu_stop");
 	P_hadd=(pf_hook_add)dlfn(h,"uc_hook_add"); P_hdel=(pf_hook_del)dlfn(h,"uc_hook_del");
@@ -155,7 +161,7 @@ static bool mem_tramp(uc_engine *uc, uc_mem_type type, uint64_t addr, int size, 
 enum {
 	OP_REGREAD=1, OP_REGWRITE, OP_MAP, OP_UNMAP, OP_PROTECT, OP_WRITE, OP_READ,
 	OP_START, OP_STOP, OP_HOOKCODE, OP_HOOKINTR, OP_HOOKMEM, OP_HOOKMEMWRITE, OP_HOOKDEL, OP_FLUSH,
-	OP_CTXALLOC, OP_CTXSAVE, OP_CTXRESTORE, OP_CTXFREE, OP_READGP, OP_QUIT
+	OP_CTXALLOC, OP_CTXSAVE, OP_CTXRESTORE, OP_CTXFREE, OP_READGP, OP_MAPPTR, OP_QUIT
 };
 
 // GP register ids read by OP_READGP, in trace order: x0..x30, sp, pc, nzcv.
@@ -184,6 +190,17 @@ typedef struct {
 struct ucs_engine {
 	uc_engine *uc;
 	uc_err open_err;
+	// instrs counts guest instructions this engine has executed, accumulated by
+	// the block hook below. Unicorn 2 has no icount control (UC_CTL_* has no
+	// instruction-counter entry) and uc_emu_start's `count` argument only limits
+	// execution, it does not report what was consumed, so the executed count has
+	// to be observed as the guest runs.
+	//
+	// The count is kept here and updated by a C callback rather than by calling
+	// back into Go per block: the hook fires once per translation block, which
+	// would otherwise mean one cgo transition per block for the whole run.
+	volatile uint64_t instrs;
+	uc_hook icount_hook;
 #if defined(_WIN32)
 	HANDLE thread; DWORD tid;
 	HANDLE ready, done, inited;
@@ -191,6 +208,19 @@ struct ucs_engine {
 	ucs_cmd *cur;
 #endif
 };
+
+// uc_block_hook accumulates an executed translation block's instruction count.
+//
+// UC_HOOK_BLOCK reports the block's size in bytes, and AArch64 instructions are
+// all 4 bytes wide, so size/4 is exactly the number of instructions in the block
+// — no estimation involved. size is 0 when unicorn cannot determine it; that
+// block contributes nothing rather than a guessed amount.
+static void uc_block_hook(uc_engine *uc, uint64_t address, uint32_t size, void *user_data) {
+	(void)uc; (void)address;
+	ucs_engine *e = (ucs_engine*)user_data;
+	if (e && size >= 4) e->instrs += size / 4;
+}
+
 
 // Execute one command on the engine (runs on the engine thread, or directly on
 // Linux / when already on the engine thread).
@@ -201,8 +231,25 @@ static void ucs_dispatch(ucs_engine *e, ucs_cmd *c){
 	case OP_REGREAD:  c->ret = P_rr(uc, (int)c->a0, &c->rval); break;
 	case OP_REGWRITE: { uint64_t v=c->a1; c->ret = P_rw(uc, (int)c->a0, &v); break; }
 	case OP_MAP:      c->ret = P_map(uc, c->a0, (size_t)c->a1, (uint32_t)c->a2); break;
-	case OP_UNMAP:    c->ret = P_unmap(uc, c->a0, (size_t)c->a1); break;
-	case OP_PROTECT:  c->ret = P_prot(uc, c->a0, (size_t)c->a1, (uint32_t)c->a2); break;
+	case OP_MAPPTR:   c->ret = P_mapptr ? P_mapptr(uc, c->a0, (size_t)c->a1, (uint32_t)c->a2, c->ptr)
+	                                    : UC_ERR_ARG;
+	                  break;
+	case OP_UNMAP:
+		c->ret = P_unmap(uc, c->a0, (size_t)c->a1);
+		if (c->ret == UC_ERR_OK && P_ctl)
+			P_ctl(uc, UC_CTL_WRITE(UC_CTL_TB_FLUSH, 0));
+		break;
+	case OP_PROTECT:
+		c->ret = P_prot(uc, c->a0, (size_t)c->a1, (uint32_t)c->a2);
+		/* Unicorn leaves already-translated blocks in place across a permission
+		 * change, so a page that just lost execute permission would keep running
+		 * from its cached translation. Drop the translation cache here, in the
+		 * same engine-owned step, so no caller can forget to.
+		 * The flush is best effort: a build without uc_ctl cannot do it, and the
+		 * permission change itself still succeeded. */
+		if (c->ret == UC_ERR_OK && P_ctl)
+			P_ctl(uc, UC_CTL_WRITE(UC_CTL_TB_FLUSH, 0));
+		break;
 	case OP_WRITE:    c->ret = P_mw(uc, c->a0, c->cptr, (size_t)c->a1); break;
 	case OP_READ:     c->ret = P_mr(uc, c->a0, c->ptr, (size_t)c->a1); break;
 	case OP_START:    c->ret = P_start(uc, c->a0, c->a1, c->a2, (size_t)c->a3); break;
@@ -240,6 +287,13 @@ static void ucs_dispatch(ucs_engine *e, ucs_cmd *c){
 static DWORD WINAPI engine_loop(LPVOID arg){
 	ucs_engine *e = (ucs_engine*)arg;
 	e->open_err = P_open(UC_ARCH_ARM64, UC_MODE_ARM, &e->uc);
+	if (e->open_err == UC_ERR_OK) {
+		// The executed-instruction counter is attached lazily by ucs_enable_instrs.
+		// A per-block hook taxes every translation block for the whole run, and
+		// signing never asks for guest CPU work, so paying it unconditionally made
+		// ordinary signing measurably slower for a number nobody read.
+		e->icount_hook = 0;
+	}
 	SetEvent(e->inited);
 	if (e->open_err != UC_ERR_OK) return 0;
 	for (;;) {
@@ -304,6 +358,9 @@ ucs_engine *ucs_new(uc_err *err){
 	e->open_err = P_open(UC_ARCH_ARM64, UC_MODE_ARM, &e->uc);
 	if (err) *err = e->open_err;
 	if (e->open_err != UC_ERR_OK) { free(e); return NULL; }
+	// The executed-instruction counter is attached lazily by ucs_enable_instrs,
+	// for the same reason as the Windows path.
+	e->icount_hook = 0;
 	return e;
 }
 
@@ -327,6 +384,16 @@ uc_err ucs_mem_map(ucs_engine *e, uint64_t a, size_t n, uint32_t p){
 	ucs_cmd c; memset(&c,0,sizeof(c)); c.op=OP_MAP; c.a0=a; c.a1=n; c.a2=p;
 	ucs_run(e,&c); return c.ret;
 }
+// ucs_mem_map_ptr maps [a,a+n) onto caller-owned host memory at host. Two
+// ranges given the same host pointer observe the same bytes, which is what real
+// MAP_SHARED needs. The caller keeps ownership of host and must outlive the
+// mapping. Returns UC_ERR_ARG when the loaded libunicorn has no uc_mem_map_ptr.
+uc_err ucs_mem_map_ptr(ucs_engine *e, uint64_t a, size_t n, uint32_t p, void *host){
+	if (!P_mapptr) return UC_ERR_ARG;
+	ucs_cmd c; memset(&c,0,sizeof(c)); c.op=OP_MAPPTR; c.a0=a; c.a1=n; c.a2=p; c.ptr=host;
+	ucs_run(e,&c); return c.ret;
+}
+int ucs_has_mem_map_ptr(void){ return P_mapptr != NULL; }
 uc_err ucs_mem_unmap(ucs_engine *e, uint64_t a, size_t n){
 	ucs_cmd c; memset(&c,0,sizeof(c)); c.op=OP_UNMAP; c.a0=a; c.a1=n;
 	ucs_run(e,&c); return c.ret;
@@ -347,6 +414,36 @@ uc_err ucs_emu_start(ucs_engine *e, uint64_t b, uint64_t u, uint64_t t, size_t c
 	ucs_cmd c; memset(&c,0,sizeof(c)); c.op=OP_START; c.a0=b; c.a1=u; c.a2=t; c.a3=cnt;
 	ucs_run(e,&c); return c.ret;
 }
+// ucs_instrs returns the number of guest instructions this engine has executed.
+// It never resets, so callers can difference it for a per-slice or per-thread
+// figure. It is read directly rather than through a queued command because the
+// counter is updated on the engine thread while the engine runs; the value is a
+// single word, so a racing read yields a count from a moment either side of the
+// call, never a torn or invented one.
+uint64_t ucs_instrs(ucs_engine *e) { return e ? e->instrs : 0; }
+
+// ucs_enable_instrs attaches the executed-instruction counter on first use and is
+// idempotent. Returns 1 when the counter is usable.
+//
+// Lazy rather than eager: the hook fires on every translation block, so leaving
+// it attached for the whole run taxes ordinary emulation that never reads the
+// count. Callers that want guest CPU work ask for it once, at the start.
+int ucs_enable_instrs(ucs_engine *e) {
+	if (!e || !e->uc) return 0;
+	if (e->icount_hook != 0) return 1;
+	if (P_hadd(e->uc, &e->icount_hook, UC_HOOK_BLOCK, (void*)uc_block_hook, (void*)e,
+	           (uint64_t)1, (uint64_t)0) != UC_ERR_OK) {
+		e->icount_hook = 0;
+		return 0;
+	}
+	return 1;
+}
+
+// ucs_has_instrs reports whether the executed-instruction counter is intact. It
+// is 0 when the block hook could not be installed, which would otherwise look
+// exactly like "the guest has executed nothing".
+int ucs_has_instrs(ucs_engine *e) { return e && e->icount_hook != 0; }
+
 uc_err ucs_emu_stop(ucs_engine *e){
 	ucs_cmd c; memset(&c,0,sizeof(c)); c.op=OP_STOP;
 	ucs_run(e,&c); return c.ret;

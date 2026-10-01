@@ -2,9 +2,9 @@ package profile
 
 import (
 	"encoding/hex"
+	guestprofile "github.com/sisi0318/gonidbg/profile"
 	"strconv"
 	"strings"
-	"time"
 )
 
 func DefaultRuntimeControls() RuntimeControls {
@@ -35,17 +35,13 @@ func RuntimeControlsFromEnv(lookup func(string) string) RuntimeControls {
 	return controls
 }
 
-func RuntimeUID(epochSeconds int64, override int32) int32 {
+// RuntimeUID uses explicit identity or the fixed guest model. Epoch is retained
+// for caller compatibility; clock changes must not change process identity.
+func RuntimeUID(_ int64, override int32) int32 {
 	if override > 0 {
 		return override
 	}
-	var millis int64
-	if epochSeconds > 0 {
-		millis = epochSeconds * 1000
-	} else {
-		millis = time.Now().UnixMilli()
-	}
-	return int32(millis%200 + 10106)
+	return PackageUID
 }
 
 func DefaultSmokeInputProfile() SmokeInputProfile {
@@ -83,55 +79,15 @@ func int64Control(raw string) int64 {
 
 func int32Control(raw string) int32 {
 	value := int64Control(raw)
-	if value <= 0 {
+	if value <= 0 || value > 1<<31-1 {
 		return 0
 	}
 	return int32(value)
 }
 
+// AndroidProperties returns a fresh copy of the shared fixed guest model.
 func AndroidProperties() map[string]string {
-	return map[string]string{
-		"ro.build.id":                     "TKQ1.220905.001",
-		"ro.build.display.id":             "TKQ1.220905.001 test-keys",
-		"ro.product.device":               "mondrian",
-		"ro.product.name":                 "mondrian",
-		"ro.product.board":                "taro",
-		"ro.product.manufacturer":         "Xiaomi",
-		"ro.product.brand":                "Redmi",
-		"ro.bootloader":                   "unknown",
-		"persist.sys.timezone":            "Asia/Shanghai",
-		"ro.hardware":                     "qcom",
-		"ro.product.cpu.abilist":          "arm64-v8a, armeabi-v7a, armeabi",
-		"ro.build.version.incremental":    "V14.0.18.0.CNMLGB",
-		"ro.build.version.release":        "8.0",
-		"ro.build.version.base_os":        "",
-		"ro.boot.container":               "",
-		"ro.vendor.build.fingerprint":     "",
-		"ro.build.expect.bootloader":      "",
-		"ro.build.expect.baseband":        "",
-		"ro.build.version.security_patch": "2077-2-29",
-		"ro.build.version.preview_sdk":    "0",
-		"ro.build.version.codename":       "REL",
-		"ro.build.version.all_codenames":  "REL",
-		"ro.build.type":                   "user",
-		"ro.build.tags":                   "release-keys",
-		"ro.treble.enabled":               "true",
-		"ro.build.date.utc":               "1673390476",
-		"ro.build.user":                   "",
-		"ro.build.host":                   "build",
-		"net.bt.name":                     "Android",
-		"ro.build.characteristics":        "default",
-		"ro.build.description":            "mondrian-user 12 TKQ1.220905.001 release-keys",
-		"ro.product.locale":               "zh-CN",
-		"ro.build.flavor":                 "full_miui_64-user",
-		"ro.config.ringtone":              "Ring_Synth_04.ogg",
-		"ro.recovery_id":                  "0x11451419",
-		"gsm.version.baseband":            "MOLY.LR12A.R3.MP.V79.P10",
-		"ro.boot.verifiedbootstate":       "green",
-		"ro.soc.model":                    "SM8150",
-		"ro.soc.id":                       "",
-		"ro.product.model":                "MI 9",
-	}
+	return guestprofile.AndroidProperties()
 }
 
 func AndroidProperty(key string) string {
@@ -169,80 +125,7 @@ func ExternalFilesDir() string {
 }
 
 func RuntimeCPUInfo() []byte {
-	block := strings.TrimSpace(`
-processor	: 0
-BogoMIPS	: 38.40
-Features	: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 asimdfhm dit uscat ilrcpc flagm ssbs sb paca pacg dcpodp flagm2 frint i8mm bti
-CPU implementer	: 0x41
-CPU architecture: 8
-CPU variant	: 0x0
-CPU part	: 0xd46
-CPU revision	: 3
-
-processor	: 1
-BogoMIPS	: 38.40
-Features	: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 asimdfhm dit uscat ilrcpc flagm ssbs sb paca pacg dcpodp flagm2 frint i8mm bti
-CPU implementer	: 0x41
-CPU architecture: 8
-CPU variant	: 0x0
-CPU part	: 0xd46
-CPU revision	: 3
-
-processor	: 2
-BogoMIPS	: 38.40
-Features	: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 asimdfhm dit uscat ilrcpc flagm ssbs sb paca pacg dcpodp flagm2 frint i8mm bti
-CPU implementer	: 0x41
-CPU architecture: 8
-CPU variant	: 0x0
-CPU part	: 0xd46
-CPU revision	: 3
-
-processor	: 3
-BogoMIPS	: 38.40
-Features	: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 asimdfhm dit uscat ilrcpc flagm ssbs sb paca pacg dcpodp flagm2 frint i8mm bti
-CPU implementer	: 0x41
-CPU architecture: 8
-CPU variant	: 0x0
-CPU part	: 0xd46
-CPU revision	: 3
-
-processor	: 4
-BogoMIPS	: 38.40
-Features	: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 asimdfhm dit uscat ilrcpc flagm ssbs sb paca pacg dcpodp flagm2 frint i8mm bti
-CPU implementer	: 0x41
-CPU architecture: 8
-CPU variant	: 0x2
-CPU part	: 0xd47
-CPU revision	: 0
-
-processor	: 5
-BogoMIPS	: 38.40
-Features	: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 asimdfhm dit uscat ilrcpc flagm ssbs sb paca pacg dcpodp flagm2 frint i8mm bti
-CPU implementer	: 0x41
-CPU architecture: 8
-CPU variant	: 0x2
-CPU part	: 0xd47
-CPU revision	: 0
-
-processor	: 6
-BogoMIPS	: 38.40
-Features	: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 asimdfhm dit uscat ilrcpc flagm ssbs sb paca pacg dcpodp flagm2 frint i8mm bti
-CPU implementer	: 0x41
-CPU architecture: 8
-CPU variant	: 0x2
-CPU part	: 0xd47
-CPU revision	: 0
-
-processor	: 7
-BogoMIPS	: 38.40
-Features	: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 asimdfhm dit uscat ilrcpc flagm ssbs sb paca pacg dcpodp flagm2 frint i8mm bti
-CPU implementer	: 0x41
-CPU architecture: 8
-CPU variant	: 0x2
-CPU part	: 0xd48
-CPU revision	: 0
-`)
-	return []byte(block + "\n")
+	return guestprofile.CPUInfo()
 }
 
 func RuntimeMemInfo() []byte {
@@ -295,8 +178,14 @@ CmaFree:               0 kB
 	return []byte(block)
 }
 
+// RuntimeProcStatus supplies the default identity only. Runtime overrides must
+// be supplied by the resolver before this fixture can represent those processes.
 func RuntimeProcStatus(pid int) []byte {
+	if pid <= 0 {
+		pid = DefaultPID
+	}
 	pidText := procPIDName(pid)
+	uidText := strconv.Itoa(int(PackageUID))
 	block := strings.Join([]string{
 		"Name:\tencent.mobileqq",
 		"Umask:\t0077",
@@ -304,10 +193,10 @@ func RuntimeProcStatus(pid int) []byte {
 		"Tgid:\t" + pidText,
 		"Ngid:\t0",
 		"Pid:\t" + pidText,
-		"PPid:\t1180",
+		"PPid:\t" + strconv.Itoa(DefaultPPID),
 		"TracerPid:\t0",
-		"Uid:\t10281\t10281\t10281\t10281",
-		"Gid:\t10281\t10281\t10281\t10281",
+		"Uid:\t" + uidText + "\t" + uidText + "\t" + uidText + "\t" + uidText,
+		"Gid:\t" + uidText + "\t" + uidText + "\t" + uidText + "\t" + uidText,
 		"FDSize:\t1024",
 		"Groups:\t1079 3001 3002 3003 9997 20281 50281 99909997 ",
 		"VmPeak:\t76966256 kB",
@@ -482,7 +371,8 @@ func RuntimeCPUFreq(path string) ([]byte, bool) {
 	case "/sys/devices/system/cpu/modalias":
 		return []byte("cpu:type:aarch64\n"), true
 	default:
-		if strings.HasPrefix(path, "/sys/devices/system/cpu/cpu") && strings.Contains(path, "/cpufreq/") {
+		freqDir, _, _ := strings.Cut(path, "/cpufreq/")
+		if runtimeCPUDir(freqDir) && strings.Contains(path, "/cpufreq/") {
 			switch {
 			case strings.HasSuffix(path, "/cpuinfo_max_freq"), strings.HasSuffix(path, "/scaling_cur_freq"), strings.HasSuffix(path, "/scaling_max_freq"):
 				return []byte("1785600\n"), true
@@ -491,10 +381,20 @@ func RuntimeCPUFreq(path string) ([]byte, bool) {
 			case strings.HasSuffix(path, "/scaling_governor"):
 				return []byte("schedutil\n"), true
 			case strings.HasSuffix(path, "/related_cpus"), strings.HasSuffix(path, "/affected_cpus"):
+				// Keep the synthetic policies within the homogeneous CPU
+				// groups in RuntimeCPUInfo, including the queried CPU itself.
+				if strings.HasPrefix(path, "/sys/devices/system/cpu/cpu7/") {
+					return []byte("7\n"), true
+				}
+				if strings.HasPrefix(path, "/sys/devices/system/cpu/cpu4/") ||
+					strings.HasPrefix(path, "/sys/devices/system/cpu/cpu5/") ||
+					strings.HasPrefix(path, "/sys/devices/system/cpu/cpu6/") {
+					return []byte("4 5 6\n"), true
+				}
 				return []byte("0 1 2 3\n"), true
 			}
 		}
-		if strings.HasPrefix(path, "/sys/devices/system/cpu/cpu") && strings.HasSuffix(path, "/online") {
+		if strings.HasSuffix(path, "/online") && runtimeCPUDir(strings.TrimSuffix(path, "/online")) {
 			return []byte("1\n"), true
 		}
 		return nil, false

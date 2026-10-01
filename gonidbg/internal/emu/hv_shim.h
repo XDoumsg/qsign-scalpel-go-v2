@@ -1,13 +1,10 @@
 // hv_shim.h: macOS arm64 Hypervisor.framework backend, ported from unidbg's
 // backend/hypervisor. See docs/gsign/evidence/hypervisor-unidbg-design.md.
 //
-// The design in one paragraph: the guest runs at EL0 with the stage-1 MMU off
-// and HCR_EL2.DC set so all memory is Normal. A VBAR_EL1 vector page full of
-// `brk` with `hvc #0; eret` at offset 0x400 turns every guest exception into a
-// trap out to this host code; the host services it and lets the stub's `eret`
-// resume the guest. Because memory is Normal, the exclusive-monitor
-// instructions (ldxr/stxr and friends) execute natively and must NOT be
-// emulated.
+// Guest instructions execute at EL0 through 4KiB stage-1 tables. Normal memory
+// attributes permit native exclusive accesses. A privileged vector page turns
+// exceptions into HVC exits and provides a TLB invalidation stub. Stage-2 uses
+// 16KiB host backing pages; its permissions do not replace stage-1 permissions.
 #ifndef HV_SHIM_H
 #define HV_SHIM_H
 
@@ -45,14 +42,25 @@ struct hv_engine;
 // and address space, so every IPA must be owned by exactly one engine.
 struct hv_engine *hv_new(void);
 void hv_free(struct hv_engine *e);
+// Inspect initialization on the owning thread before any guest operations.
+const char *hv_init_error(struct hv_engine *e);
 
 // Human readable reason for the last failure, or "" if none.
 const char *hv_last_error(void);
 
-// Guest memory. addr and size must be 16 KiB aligned (the host page size);
-// unaligned requests are rejected rather than rounded, matching unidbg.
+// Backing allocation uses 16KiB alignment. hv_mem_permissions sets hardware
+// stage-1 access in 4KiB units; zero removes the PTE. W without R is unsupported.
 int hv_mem_map(struct hv_engine *e, uint64_t addr, uint64_t size, uint32_t prot);
+// hv_shared_alloc registers host memory that guest ranges can be aliased onto.
+// It maps the region at a fresh stage-2 identity and returns both the host
+// pointer and that identity, through host_out and hpa_out.
+int hv_shared_alloc(struct hv_engine *e, uint64_t size, void **host_out, uint64_t *hpa_out);
+// hv_mem_alias_bytes makes guest [addr,addr+size) translate to physical pa, so
+// two ranges given the same physical observe one set of bytes: real MAP_SHARED.
+// The range borrows that memory and unmap must not release it.
+int hv_mem_alias_bytes(struct hv_engine *e, uint64_t addr, uint64_t pa, uint64_t size, uint32_t prot);
 int hv_mem_unmap(struct hv_engine *e, uint64_t addr, uint64_t size);
+int hv_mem_permissions(struct hv_engine *e, uint64_t addr, uint64_t size, uint32_t prot);
 int hv_mem_protect(struct hv_engine *e, uint64_t addr, uint64_t size, uint32_t prot);
 // Both return HV_ERR when any page in the range is unmapped, rather than
 // silently zero-filling.

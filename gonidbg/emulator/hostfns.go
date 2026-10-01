@@ -37,7 +37,7 @@ const (
 // versions need a fully bootstrapped libc (which we don't run). They override
 // the real bionic exports during symbol resolution. Add more here as the .so
 // exercises libc internals (e.g. __system_property_get, pthread_once, ...).
-func registerHostFns(e *Emulator) {
+func registerHostFns(e *Emulator) error {
 	const (
 		kqAuxvPage   = 0x7fc1520000
 		kqAuxvSize   = 0x30000
@@ -49,23 +49,37 @@ func registerHostFns(e *Emulator) {
 	// Android stack, not in the mmap allocator. Some native probes compare the
 	// pointer shape as well as the pointed-to bytes, so keep these auxv payloads
 	// in the same high stack-ish range KQ reports.
-	if err := e.mem.Map(kqAuxvPage, kqAuxvSize, emu.ProtRead|emu.ProtWrite, "[auxv-stack]"); err == nil {
-		_ = e.be.MemMap(kqAuxvPage, kqAuxvSize, emu.ProtRead|emu.ProtWrite)
-		e.atRandom = kqAtRandom
-		_ = e.be.MemWrite(e.atRandom, []byte("gonidbg-randseed"))
-		_ = e.WriteCString(kqAtPlatform, "aarch64")
-		_ = e.WriteCString(kqAtExecfn, "/system/bin/app_process64")
-	} else {
-		// Fall back to the allocator if a future layout reserves this range.
-		e.atRandom = e.Alloc(16, emu.ProtRead|emu.ProtWrite)
-		_ = e.be.MemWrite(e.atRandom, []byte("gonidbg-randseed"))
+	random, err := e.randomBytes(atRandomSize)
+	if err != nil {
+		return fmt.Errorf("initialize AT_RANDOM: %w", err)
 	}
+	if err := e.mem.Map(kqAuxvPage, kqAuxvSize, emu.ProtRead|emu.ProtWrite, "[auxv-stack]"); err != nil {
+		return fmt.Errorf("reserve auxv stack: %w", err)
+	}
+	if err := e.be.MemMap(kqAuxvPage, kqAuxvSize, emu.ProtRead|emu.ProtWrite); err != nil {
+		e.mem.Munmap(kqAuxvPage, kqAuxvSize)
+		return fmt.Errorf("map auxv stack: %w", err)
+	}
+	for _, payload := range []struct {
+		addr uint64
+		data []byte
+	}{
+		{kqAtRandom, random},
+		{kqAtPlatform, []byte("aarch64\x00")},
+		{kqAtExecfn, []byte("/system/bin/app_process64\x00")},
+	} {
+		if err := e.be.MemWrite(payload.addr, payload.data); err != nil {
+			if cleanupErr := e.be.MemUnmap(kqAuxvPage, kqAuxvSize); cleanupErr != nil {
+				return fmt.Errorf("write auxv payload at %#x: %w (unmap: %v)", payload.addr, err, cleanupErr)
+			}
+			e.mem.Munmap(kqAuxvPage, kqAuxvSize)
+			return fmt.Errorf("write auxv payload at %#x: %w", payload.addr, err)
+		}
+	}
+	// Publish guest virtual pointers only after all payload writes succeed.
+	e.atRandom = kqAtRandom
 	platform := uint64(kqAtPlatform)
 	execfn := uint64(kqAtExecfn)
-	if e.atRandom != kqAtRandom {
-		platform = e.WriteCStringAlloc("aarch64")
-		execfn = e.WriteCStringAlloc("/system/bin/app_process64")
-	}
 	uid := uint64(10000)
 	if e.cfg.UID > 0 {
 		uid = uint64(uint32(e.cfg.UID))
@@ -103,24 +117,31 @@ func registerHostFns(e *Emulator) {
 	for _, entry := range auxvEntries {
 		e.auxv[entry[0]] = entry[1]
 	}
+	e.fs.SetUID(int32(uid))
 	e.fs.SetAuxv(auxvEntries)
 	e.dumpAuxvIfRequested(auxvEntries)
 
 	e.hostByName["getauxval"] = hostGetauxval
 	e.hostByName["__errno"] = hostErrno
+	e.hostByName["dladdr"] = hostDladdr
 
-	// pthread_create can't run a real thread (we can't nest uc_emu_start), so we
-	// no-op it as success. Threads the .so spawns (watchdogs / bg init) are
-	// skipped; revisit if the call path needs a thread's output.
+	// Host pthread handles identify cooperative scheduler fibers.
 	e.hostByName["pthread_create"] = hostPthreadCreate
-	e.hostByName["pthread_join"] = hostRet0
-	e.hostByName["pthread_detach"] = hostRet0
+	e.hostByName["pthread_join"] = hostPthreadJoin
+	e.hostByName["pthread_detach"] = hostPthreadDetach
+	e.hostByName["pthread_exit"] = hostPthreadExit
+	e.hostByName["pthread_self"] = hostPthreadSelf
+	e.hostByName["pthread_equal"] = hostPthreadEqual
+	for _, op := range []string{"init", "destroy", "getdetachstate", "setdetachstate", "getstack", "setstack", "getstacksize", "setstacksize", "getguardsize", "setguardsize"} {
+		e.hostByName["pthread_attr_"+op] = pthreadAttrHook(op)
+	}
 
 	// __system_property_get: only override (for the loaded .so) when the host app
 	// supplies a provider; otherwise leave it to the bundled /dev/__properties__.
 	if e.cfg.PropertyProvider != nil {
 		e.hostByName["__system_property_get"] = hostSystemPropertyGet
 	}
+	return nil
 }
 
 // hostSystemPropertyGet implements __system_property_get(name, value) via
@@ -155,12 +176,41 @@ func hostPthreadCreate(e *Emulator, b emu.Backend) {
 	thr, _ := b.RegRead(emu.RegX0)
 	routine, _ := b.RegRead(emu.RegX2)
 	arg, _ := b.RegRead(emu.RegX3)
-	f := e.newFiber(routine, arg)
+	attr, _ := b.RegRead(emu.RegX1)
+	a := defaultPthreadAttr()
+	if attr != 0 {
+		var code uint64
+		a, code = e.readPthreadAttr(attr)
+		if code != 0 {
+			_ = b.RegWrite(emu.RegX0, code)
+			return
+		}
+	}
+	if routine == 0 {
+		_ = b.RegWrite(emu.RegX0, 22)
+		return
+	}
+	if !e.validPthreadStack(a) {
+		_ = b.RegWrite(emu.RegX0, 22)
+		return
+	}
+	if !e.threadOutputWritable(thr, 8) {
+		_ = b.RegWrite(emu.RegX0, 14)
+		return
+	}
+	f, err := e.newPthreadFiber(routine, arg, a)
+	if err != nil {
+		_ = b.RegWrite(emu.RegX0, 11) // EAGAIN: thread resources unavailable
+		return
+	}
 	if e.cfg.Verbose {
 		fmt.Printf("[pthread_create] fiber %d routine=0x%x (%s) arg=0x%x\n", f.id, routine, e.NearestSym(routine), arg)
 	}
-	if thr != 0 {
-		_ = putU64(b, thr, uint64(f.tid))
+	if err := putU64(b, thr, uint64(f.tid)); err != nil {
+		f.detached = true
+		e.finishFiber(f)
+		_ = b.RegWrite(emu.RegX0, 14)
+		return
 	}
 	_ = b.RegWrite(emu.RegX0, 0)
 	if e.mainYieldThreadSlices() > 0 && e.curFiber == nil {
@@ -171,8 +221,15 @@ func hostPthreadCreate(e *Emulator, b emu.Backend) {
 
 func hostRet0(e *Emulator, b emu.Backend) { _ = b.RegWrite(emu.RegX0, 0) }
 
+func (e *Emulator) currentErrnoAddr() uint64 {
+	if e.curFiber != nil && e.curFiber.errno != 0 {
+		return e.curFiber.errno
+	}
+	return e.errno
+}
+
 func hostErrno(e *Emulator, b emu.Backend) {
-	_ = b.RegWrite(emu.RegX0, e.errno)
+	_ = b.RegWrite(emu.RegX0, e.currentErrnoAddr())
 }
 
 // hostGetauxval implements getauxval(type) without bionic's __libc_auxv.

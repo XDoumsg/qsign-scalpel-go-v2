@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/sisi0318/gonidbg/dvm"
 	"github.com/sisi0318/gonidbg/emulator"
+	"io"
 	"os"
 	"path/filepath"
 	"qsign/internal/channel"
@@ -204,7 +205,10 @@ func FileResolver(opts FileResolverOptions, randomTracker func(RandomRead)) func
 				return resolve(nil, false, nil)
 			}
 			offset := randomOffset
-			data, pinned := randomBytes(profile.RandomReadSize, opts.RandomSeed, offset)
+			data, pinned, err := randomBytes(profile.RandomReadSize, opts.RandomSeed, offset)
+			if err != nil {
+				return resolve(nil, true, err)
+			}
 			randomOffset += uint64(len(data))
 			if randomTracker != nil {
 				randomTracker(newRandomRead(path, data, opts.RandomSeed, pinned, offset))
@@ -217,6 +221,11 @@ func FileResolver(opts FileResolverOptions, randomTracker func(RandomRead)) func
 		case "/proc/self/status":
 			return resolve(profile.RuntimeProcStatus(0), true, nil)
 		case "/proc/self/maps":
+			// Live mappings are authoritative by default. Keep the legacy fixture
+			// only as an explicit diagnostic compatibility option.
+			if os.Getenv("QSIGN_LIVE_MAPS") != "0" {
+				return resolve(nil, false, nil)
+			}
 			if data, ok := mapsFixture(opts); ok {
 				return resolve(data, true, nil)
 			}
@@ -422,15 +431,15 @@ func deterministicRandom(size int, randomSeed string, offset uint64) []byte {
 	return out
 }
 
-func randomBytes(size int, randomSeed string, offset uint64) ([]byte, bool) {
+func randomBytes(size int, randomSeed string, offset uint64) ([]byte, bool, error) {
 	if randomSeed != "" {
-		return deterministicRandom(size, randomSeed, offset), true
+		return deterministicRandom(size, randomSeed, offset), true, nil
 	}
 	out := make([]byte, size)
-	if _, err := cryptoRand.Read(out); err == nil {
-		return out, false
+	if _, err := io.ReadFull(cryptoRand.Reader, out); err != nil {
+		return nil, false, fmt.Errorf("read random entropy: %w", err)
 	}
-	return deterministicRandom(size, profile.DefaultRandomSeed, offset), true
+	return out, false, nil
 }
 
 func newRandomRead(path string, data []byte, seed string, pinned bool, offset uint64) RandomRead {

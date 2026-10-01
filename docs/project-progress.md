@@ -53,6 +53,7 @@
 - Registered and stubbed the missing ARM64 syscall handlers in `gonidbg/internal/kernel/syscall.go`.
 - Aligned the syscall dispatch table with the Java-side ARM64 entry points.
 - Added kernel package tests coverage for the newly wired syscall surface.
+- Detection compatibility backlog now tracks 16 remaining workstreams; corrected ARM64 times(153)/setsockopt(208), added times writeback tests, implemented mapped-page mincore with fixed/brk mapping bookkeeping, and made Space.Protect split partial ranges atomically. gonidbg and qsign test suites pass; 9.3.70 Unicorn-tagged sign smoke remains successful with non-empty sign/extra/token, while raw Detection is not present in that smoke output.
 
 ## Next Step
 - Re-run the focused `qsign/internal/api` and `qsign/internal/session` tests from the module root and confirm the new caps and rotation behavior stay stable.

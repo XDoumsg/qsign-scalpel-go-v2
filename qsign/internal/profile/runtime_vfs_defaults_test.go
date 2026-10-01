@@ -9,6 +9,19 @@ func TestRuntimeVFSDefaults(t *testing.T) {
 	if BuildSDKInt != 26 {
 		t.Fatalf("BuildSDKInt = %d", BuildSDKInt)
 	}
+	props := AndroidProperties()
+	if props["ro.build.version.release"] != ReportAndroidOS || props["ro.build.version.sdk"] != "26" {
+		t.Fatalf("Android version properties = %#v", props)
+	}
+	if props["ro.product.brand"] != ReportBrand || props["ro.product.model"] != ReportModel {
+		t.Fatalf("Android identity properties = %#v", props)
+	}
+	if props["ro.build.display.id"] != "TKQ1.220905.001 release-keys" || props["ro.build.tags"] != "release-keys" {
+		t.Fatalf("Android build tags = %#v", props)
+	}
+	if props["ro.build.version.security_patch"] != "" {
+		t.Fatalf("unknown security patch should remain empty: %q", props["ro.build.version.security_patch"])
+	}
 	if ApplicationTargetSDKVersion != 29 {
 		t.Fatalf("ApplicationTargetSDKVersion = %d", ApplicationTargetSDKVersion)
 	}
@@ -25,7 +38,7 @@ func TestRuntimeVFSDefaults(t *testing.T) {
 		t.Fatalf("RuntimeMemInfo = %q", got)
 	}
 	if got := string(RuntimeProcStatus(1234)); !strings.Contains(got, "Pid:\t1234") ||
-		!strings.Contains(got, "Uid:\t10281\t10281\t10281\t10281") ||
+		!strings.Contains(got, "Uid:\t10272\t10272\t10272\t10272") ||
 		!strings.Contains(got, "RssAnon:\t  481564 kB") ||
 		!strings.Contains(got, "Seccomp_filters:\t1") ||
 		!strings.Contains(got, "voluntary_ctxt_switches:\t819637") {
@@ -171,7 +184,7 @@ func TestMMKVAndSystemValues(t *testing.T) {
 
 	systemCases := map[string]string{
 		"user.locale":          "zh-CN",
-		"http.agent":           "Dalvik/2.1.0 (Linux; U; Android 12.0.0; 114514 Build/O11019)",
+		"http.agent":           "Dalvik/2.1.0 (Linux; U; Android 8.0; 23013RK75C Build/TKQ1.220905.001)",
 		"persist.sys.timezone": "-1",
 		"java.boot.class.path": "/system/framework/core-oj.jar:/system/framework/core-libart.jar:/system/framework/conscrypt.jar:/system/frameworkhttp.jar:/system/framework/bouncycastle.jar:/system/framework/apache-xml.jar:/system/framework/legacy-test.jar:/system/framework/ext.jar:/system/framework/framework.jar:/system/framework/telephony-common.jar:/system/frameworkoip-common.jar:/system/framework/ims-common.jar:/system/framework/org.apache.http.legacy.boot.jar:/system/framework/android.hidl.base-V1.0-java.jar:/system/framework/android.hidl.manager-V1.0-java.jar:/system/framework/mediatek-common.jar:/system/framework/mediatek-framework.jar:/system/framework/mediatek-telephony-common.jar:/system/framework/mediatek-telephony-base.jar:/system/framework/mediatek-ims-common.jar:/system/framework/mediatek-telecom-common.jar:/system/framework/mediatek-cta.jar",
 	}

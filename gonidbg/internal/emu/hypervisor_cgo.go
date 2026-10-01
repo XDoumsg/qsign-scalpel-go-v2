@@ -13,13 +13,15 @@
 //
 //   - hv_vcpu_* must be called on the thread that created the vCPU, so every
 //     method pins its goroutine with runtime.LockOSThread around the call.
-//   - One VM per process shares a single IPA -> host address space, so two
-//     emulators must never be given the same base address. The shim refcounts
-//     shared pages to keep that safe; see hv_mem_map.
+//   - One VM per process shares a single IPA -> host address space. This backend
+//     supports one instance per process and allocates private backing IPAs for
+//     each guest mapping, including guest VAs beyond the IPA address width.
 //
-// Running it requires the com.apple.security.hypervisor entitlement. An ad-hoc
-// codesign is rejected by AMFI (HV_DENIED); unidbg's answer is to sign the
-// binary with ldid, and during development launching under lldb is permitted.
+// Running it requires the com.apple.security.hypervisor entitlement. Local
+// ad-hoc codesign with that entitlement was verified on macOS arm64; an
+// unsigned/default Go binary may fail hv_vm_create with HV_DENIED. Validate
+// signing and actual VM creation on the deployment host rather than assuming
+// that build success establishes runtime authorization.
 package emu
 
 /*
@@ -196,6 +198,10 @@ func newHypervisorBackend() (Backend, error) {
 		if e == nil {
 			return errors.New("emu: hv_new failed (hypervisor engine init)")
 		}
+		if detail := C.GoString(C.hv_init_error(e)); detail != "" {
+			C.hv_free(e)
+			return fmt.Errorf("emu(hypervisor): initialize: %s", detail)
+		}
 		b.e = e
 		return nil
 	}, done: ready}
@@ -309,22 +315,174 @@ func (b *hypervisorBackend) MemMap(addr, size uint64, prot int) error {
 	if size == 0 {
 		return nil
 	}
-	toMap, toProtect := b.pages.add(addr, size, prot)
+	if addr%hvSubPageSize != 0 || size%hvSubPageSize != 0 || addr >= 1<<48 || size > (1<<48)-addr || addr < 0xf0004000 && addr+size > 0xf0000000 || prot & ^7 != 0 || prot&ProtWrite != 0 && prot&ProtRead == 0 {
+		return fmt.Errorf("emu(hypervisor): invalid mem_map range 0x%x+0x%x or protection %d", addr, size, prot)
+	}
 	return b.run(func() error {
 		eng := b.eng()
 		if eng == nil {
 			return errHvClosed
 		}
+		// Build the proposed ledger separately; failures must not publish mappings.
+		b.pages.mu.Lock()
+		next := &hvPageMap{host: maps.Clone(b.pages.host), sub: maps.Clone(b.pages.sub)}
+		b.pages.mu.Unlock()
+		toMap, _ := next.add(addr, size, prot)
+		allocated := make([]uint64, 0, len(toMap))
+		committed := false
+		defer func() {
+			if committed {
+				return
+			}
+			// Restore old PTEs before releasing any new backing allocations.
+			b.pages.mu.Lock()
+			for va := addr; va < addr+size; va += hvSubPageSize {
+				C.hv_mem_permissions(eng, C.uint64_t(va), C.uint64_t(hvSubPageSize), C.uint32_t(b.pages.sub[va]))
+			}
+			b.pages.mu.Unlock()
+			for _, h := range allocated {
+				C.hv_mem_unmap(eng, C.uint64_t(h), C.uint64_t(hvPageSize))
+			}
+		}()
 		for h, p := range toMap {
 			if e := C.hv_mem_map(eng, C.uint64_t(h), C.uint64_t(hvPageSize), C.uint32_t(p)); e != C.HV_OK {
 				return hvErr("mem_map", e)
 			}
+			allocated = append(allocated, h)
 		}
-		for h, p := range toProtect {
-			if e := C.hv_mem_protect(eng, C.uint64_t(h), C.uint64_t(hvPageSize), C.uint32_t(p)); e != C.HV_OK {
-				return hvErr("mem_protect", e)
+		for va := addr; va < addr+size; va += hvSubPageSize {
+			p := next.sub[va]
+			if err := hvErr("stage1 map", C.hv_mem_permissions(eng, C.uint64_t(va), C.uint64_t(hvSubPageSize), C.uint32_t(p))); err != nil {
+				return err
 			}
 		}
+		b.pages.mu.Lock()
+		b.pages.host, b.pages.sub = next.host, next.sub
+		b.pages.mu.Unlock()
+		committed = true
+		return nil
+	})
+}
+
+// hvSharedBuffer is host memory that guest ranges are aliased onto. It is
+// registered with the shim, which assigns it stage-2 identity and returns the
+// host pointer that guest-visible reads and writes land in.
+type hvSharedBuffer struct {
+	host unsafe.Pointer
+	size uint64
+	// hpa is the stage-2 physical address the shim assigned to this buffer.
+	hpa uint64
+}
+
+func (s *hvSharedBuffer) Cap() uint64 { return s.size }
+
+func (s *hvSharedBuffer) Read(off uint64, p []byte) error {
+	if off > s.size || uint64(len(p)) > s.size-off {
+		return fmt.Errorf("emu(hypervisor): shared read 0x%x+0x%x exceeds buffer 0x%x", off, len(p), s.size)
+	}
+	if len(p) == 0 {
+		return nil
+	}
+	copy(p, unsafe.Slice((*byte)(s.host), s.size)[off:off+uint64(len(p))])
+	return nil
+}
+
+func (s *hvSharedBuffer) Write(off uint64, p []byte) error {
+	if off > s.size || uint64(len(p)) > s.size-off {
+		return fmt.Errorf("emu(hypervisor): shared write 0x%x+0x%x exceeds buffer 0x%x", off, len(p), s.size)
+	}
+	if len(p) == 0 {
+		return nil
+	}
+	copy(unsafe.Slice((*byte)(s.host), s.size)[off:off+uint64(len(p))], p)
+	return nil
+}
+
+// NewSharedBuffer allocates host memory guest ranges can be aliased onto. The
+// size is rounded up to the hypervisor's host page, which stage-2 mapping
+// requires.
+func (b *hypervisorBackend) NewSharedBuffer(size uint64) (SharedBuffer, error) {
+	if size == 0 {
+		return nil, errors.New("emu(hypervisor): zero-size shared buffer")
+	}
+	rounded := (size + hvPageSize - 1) &^ (hvPageSize - 1)
+	var sb *hvSharedBuffer
+	err := b.run(func() error {
+		eng := b.eng()
+		if eng == nil {
+			return errHvClosed
+		}
+		var host unsafe.Pointer
+		var hpa C.uint64_t
+		if e := C.hv_shared_alloc(eng, C.uint64_t(rounded), &host, &hpa); e != C.HV_OK {
+			return hvErr("shared_alloc", e)
+		}
+		sb = &hvSharedBuffer{host: host, size: rounded, hpa: uint64(hpa)}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return sb, nil
+}
+
+// MemMapAlias maps [addr,addr+size) onto buf at bufOff, so a store through the
+// guest range is visible in the buffer and in every other mapping of it. This is
+// real MAP_SHARED; a copy taken at map time would silently diverge.
+//
+// The buffer must outlive the mapping. Unmapping the guest range does not free
+// it; the caller releases the buffer once the last mapping is gone.
+func (b *hypervisorBackend) MemMapAlias(addr uint64, buf SharedBuffer, bufOff, size uint64, prot int) error {
+	if size == 0 {
+		return nil
+	}
+	sb, ok := buf.(*hvSharedBuffer)
+	if !ok || sb == nil || sb.host == nil {
+		return errors.New("emu(hypervisor): MemMapAlias needs a hypervisor shared buffer")
+	}
+	if bufOff%hvPageSize != 0 || size%hvPageSize != 0 {
+		return fmt.Errorf("emu(hypervisor): alias 0x%x+0x%x must be a multiple of the %d-byte host page", addr, size, hvPageSize)
+	}
+	if bufOff > sb.size || size > sb.size-bufOff {
+		return fmt.Errorf("emu(hypervisor): alias 0x%x+0x%x exceeds shared buffer 0x%x at off 0x%x", addr, size, sb.size, bufOff)
+	}
+	if addr%hvSubPageSize != 0 || prot&^7 != 0 || prot&ProtWrite != 0 && prot&ProtRead == 0 {
+		return fmt.Errorf("emu(hypervisor): invalid mem_alias 0x%x+0x%x or protection %d", addr, size, prot)
+	}
+	return b.run(func() error {
+		eng := b.eng()
+		if eng == nil {
+			return errHvClosed
+		}
+		// Stage the ledger change so a failure publishes nothing.
+		b.pages.mu.Lock()
+		next := &hvPageMap{host: maps.Clone(b.pages.host), sub: maps.Clone(b.pages.sub)}
+		b.pages.mu.Unlock()
+		for a := hvSubBase(addr); a < addr+size; a += hvSubPageSize {
+			if _, ok := next.sub[a]; ok {
+				return fmt.Errorf("emu(hypervisor): mem_alias 0x%x is already mapped", a)
+			}
+		}
+		// Point stage-1 at the shared buffer's physical pages. The shim records
+		// the range as borrowed, so unmapping it never releases the buffer.
+		if e := C.hv_mem_alias_bytes(eng, C.uint64_t(addr), C.uint64_t(sb.hpa+bufOff),
+			C.uint64_t(size), C.uint32_t(prot)); e != C.HV_OK {
+			return hvErr("mem_alias", e)
+		}
+		for a := hvSubBase(addr); a < addr+size; a += hvSubPageSize {
+			next.sub[a] = prot
+			h := hvHostBase(a)
+			want := 0
+			for i := uint64(0); i < hvSubPerHost; i++ {
+				if p, ok := next.sub[h+i*hvSubPageSize]; ok {
+					want |= p
+				}
+			}
+			next.host[h] = want
+		}
+		b.pages.mu.Lock()
+		b.pages.host, b.pages.sub = next.host, next.sub
+		b.pages.mu.Unlock()
 		return nil
 	})
 }
@@ -333,15 +491,18 @@ func (b *hypervisorBackend) MemUnmap(addr, size uint64) error {
 	if size == 0 {
 		return nil
 	}
-	if !b.pages.mapped(addr, size) {
+	if addr%hvSubPageSize != 0 || size%hvSubPageSize != 0 || !b.pages.mapped(addr, size) {
 		return fmt.Errorf("emu(hypervisor): mem_unmap: 0x%x+0x%x is not fully mapped", addr, size)
 	}
-	toUnmap, toProtect := b.pages.remove(addr, size)
 	return b.run(func() error {
 		eng := b.eng()
 		if eng == nil {
 			return errHvClosed
 		}
+		if err := hvErr("stage1 unmap", C.hv_mem_permissions(eng, C.uint64_t(addr), C.uint64_t(size), 0)); err != nil {
+			return err
+		}
+		toUnmap, toProtect := b.pages.remove(addr, size)
 		for _, h := range toUnmap {
 			if e := C.hv_mem_unmap(eng, C.uint64_t(h), C.uint64_t(hvPageSize)); e != C.HV_OK {
 				return hvErr("mem_unmap", e)
@@ -356,22 +517,25 @@ func (b *hypervisorBackend) MemUnmap(addr, size uint64) error {
 	})
 }
 
-// MemProtect is deliberately a no-op that always succeeds, matching the
-// dynarmic shim ("memory is ours; protection is not enforced ... on the sign
-// path"). The guest's bionic calls mprotect on sub-ranges and expects success;
-// reporting an error here surfaces as -EPERM, after which libfekit retries the
-// same mprotect forever and eventually stores to a page it was told it could
-// not write. The hypervisor only has one permission set per 16 KiB host page
-// anyway, so it cannot honour a 4 KiB-wide change faithfully.
-//
-// Protection is still tracked in the page map, so a later map/unmap computes
-// the right permission for each host page.
+// MemProtect updates hardware stage-1 permissions at the guest 4KiB granule.
 func (b *hypervisorBackend) MemProtect(addr, size uint64, prot int) error {
 	if size == 0 {
 		return nil
 	}
-	b.pages.protectIfMapped(addr, size, prot)
-	return nil
+	if addr%hvSubPageSize != 0 || size%hvSubPageSize != 0 || prot & ^7 != 0 || prot&ProtWrite != 0 && prot&ProtRead == 0 || !b.pages.mapped(addr, size) {
+		return fmt.Errorf("emu(hypervisor): invalid mem_protect range 0x%x+0x%x or protection %d", addr, size, prot)
+	}
+	return b.run(func() error {
+		eng := b.eng()
+		if eng == nil {
+			return errHvClosed
+		}
+		if err := hvErr("stage1 protect", C.hv_mem_permissions(eng, C.uint64_t(addr), C.uint64_t(size), C.uint32_t(prot))); err != nil {
+			return err
+		}
+		b.pages.protect(addr, size, prot)
+		return nil
+	})
 }
 
 func (b *hypervisorBackend) MemWrite(addr uint64, data []byte) error {
@@ -382,6 +546,9 @@ func (b *hypervisorBackend) MemWrite(addr uint64, data []byte) error {
 		eng := b.eng()
 		if eng == nil {
 			return errHvClosed
+		}
+		if err := b.mapOnDemand(addr, uint64(len(data))); err != nil {
+			return err
 		}
 		err := hvErr("mem_write", C.hv_mem_write(eng, C.uint64_t(addr), unsafe.Pointer(&data[0]), C.uint64_t(len(data))))
 		if errors.Is(err, errHvUnmapped) {
@@ -406,7 +573,14 @@ func (b *hypervisorBackend) mapOnDemand(addr uint64, size uint64) error {
 	if hi <= lo {
 		return nil
 	}
-	return b.MemMap(lo, hi-lo, ProtRead|ProtWrite)
+	for va := lo; va < hi; va += sub {
+		if !b.pages.mapped(va, sub) {
+			if err := b.MemMap(va, sub, ProtRead|ProtWrite); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (b *hypervisorBackend) MemRead(addr uint64, size uint64) ([]byte, error) {
@@ -428,25 +602,21 @@ func (b *hypervisorBackend) MemRead(addr uint64, size uint64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The shim reads whole 16 KiB host pages, so a 4 KiB page this map has
-	// dropped still returns its neighbour's bytes. Blank those spans so the
-	// zero-fill contract holds at the emulator's granularity too.
-	if missing := b.pages.unmappedSpans(addr, size); len(missing) > 0 {
-		for i, miss := range missing {
-			if !miss {
-				continue
-			}
-			lo := uint64(i) * hvSubPageSize
-			if lo >= size {
-				break
-			}
-			hi := lo + hvSubPageSize
-			if hi > size {
-				hi = size
-			}
-			clear(buf[lo:hi])
+	// Host reads remain privileged, but unmapped sub-pages must zero-fill even
+	// when a neighbouring sub-page keeps their stage-2 allocation alive.
+	b.pages.mu.Lock()
+	for off := uint64(0); off < size; {
+		va := addr + off
+		n := hvSubPageSize - va%hvSubPageSize
+		if n > size-off {
+			n = size - off
 		}
+		if _, ok := b.pages.sub[hvSubBase(va)]; !ok {
+			clear(buf[off : off+n])
+		}
+		off += n
 	}
+	b.pages.mu.Unlock()
 	return buf, nil
 }
 

@@ -32,6 +32,30 @@ func TestMunmapSplit(t *testing.T) {
 	}
 }
 
+func TestProtectSplitsAndRejectsHolesAtomically(t *testing.T) {
+	s := NewSpace()
+	base := s.Mmap(0x4000, ProtRW, "mapped")
+	if err := s.Protect(base+0x1000, 0x1000, ProtRX); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := s.Find(base); r.Prot != ProtRW {
+		t.Fatalf("head prot=%d", r.Prot)
+	}
+	if r, _ := s.Find(base + 0x1000); r.Prot != ProtRX {
+		t.Fatalf("middle prot=%d", r.Prot)
+	}
+	if r, _ := s.Find(base + 0x3000); r.Prot != ProtRW {
+		t.Fatalf("tail prot=%d", r.Prot)
+	}
+	s.Munmap(base+0x2000, 0x1000)
+	if err := s.Protect(base, 0x3000, ProtRX); err == nil {
+		t.Fatal("expected hole rejection")
+	}
+	if r, _ := s.Find(base); r.Prot != ProtRW {
+		t.Fatalf("failed protect changed head=%d", r.Prot)
+	}
+}
+
 func TestMapOverlapRejected(t *testing.T) {
 	s := NewSpace()
 	if err := s.Map(0x100000, 0x2000, ProtRX, "lib"); err != nil {

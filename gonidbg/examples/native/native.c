@@ -50,6 +50,13 @@ int readlink_exe_len(void) {
 // GetVersion, NewStringUTF/GetStringUTFLength, FindClass, NewObjectArray /
 // Set/GetObjectArrayElement / GetArrayLength, ThrowNew / ExceptionCheck / Clear.
 // Returns 1+5+3+1+1+1 == 12 when all behave.
+//
+// Note on `same`: JNI does not guarantee that two references to the same object
+// have equal reference values, so `got == s` is not a valid identity test (our
+// own GetObjectArrayElement deliberately returns a fresh local reference, as the
+// spec permits). Identity must be checked with IsSameObject, slot 24. Comparing
+// handles directly would be testing an implementation detail rather than the
+// JNI contract, and would fail against real runtimes.
 int jni_probe(void *env) {
     void **t = *(void ***)env;
     int   ver = ((int  (*)(void *))t[4])(env);                                    // GetVersion -> 0x10006
@@ -60,7 +67,7 @@ int jni_probe(void *env) {
     ((void (*)(void *, void *, int, void *))t[174])(env, arr, 1, s);              // arr[1] = s
     void *got = ((void *(*)(void *, void *, int))t[173])(env, arr, 1);            // arr[1]
     int   al  = ((int  (*)(void *, void *))t[171])(env, arr);                     // GetArrayLength -> 3
-    int   same = (got == s) ? 1 : 0;
+    int   same = ((unsigned char (*)(void *, void *, void *))t[24])(env, got, s); // IsSameObject -> 1
     ((int (*)(void *, void *, const char *))t[14])(env, cls, "boom");             // ThrowNew
     int   pend = ((unsigned char (*)(void *))t[228])(env) ? 1 : 0;                // ExceptionCheck -> 1
     ((void (*)(void *))t[17])(env);                                               // ExceptionClear

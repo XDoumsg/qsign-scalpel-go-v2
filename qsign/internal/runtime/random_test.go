@@ -31,9 +31,12 @@ func TestDeterministicRandomSeed(t *testing.T) {
 }
 
 func TestRandomBytesUsesCryptoRandomWithoutSeed(t *testing.T) {
-	first, firstPinned := randomBytes(32, "", 0)
-	second, secondPinned := randomBytes(32, "", 0)
+	first, firstPinned, firstErr := randomBytes(32, "", 0)
+	second, secondPinned, secondErr := randomBytes(32, "", 0)
 
+	if firstErr != nil || secondErr != nil {
+		t.Fatalf("entropy errors: %v, %v", firstErr, secondErr)
+	}
 	if firstPinned || secondPinned {
 		t.Fatal("expected empty seed to use unpinned random bytes")
 	}
@@ -43,9 +46,12 @@ func TestRandomBytesUsesCryptoRandomWithoutSeed(t *testing.T) {
 }
 
 func TestRandomBytesCanBePinnedWithSeed(t *testing.T) {
-	first, firstPinned := randomBytes(32, "seed-a", 0)
-	second, secondPinned := randomBytes(32, "seed-a", 0)
+	first, firstPinned, firstErr := randomBytes(32, "seed-a", 0)
+	second, secondPinned, secondErr := randomBytes(32, "seed-a", 0)
 
+	if firstErr != nil || secondErr != nil {
+		t.Fatalf("entropy errors: %v, %v", firstErr, secondErr)
+	}
 	if !firstPinned || !secondPinned {
 		t.Fatal("expected explicit seed to pin random bytes")
 	}
@@ -224,7 +230,7 @@ func TestFileResolverMigratedKotlinContentPaths(t *testing.T) {
 	cases := map[string]string{
 		"/proc/sys/kernel/random/boot_id": "64c3a6bf-137c-4736-aaf0-c9686ab91c3f",
 		"/proc/self/attr/prev":            "u:r:untrusted_app_30:s0:c15,c257,c512,c768",
-		"/proc/self/status":               "Uid:\t10281\t10281\t10281\t10281",
+		"/proc/self/status":               "Uid:\t10272\t10272\t10272\t10272",
 		"/proc/stat":                      "btime 1686854207",
 		"/proc/mounts":                    "/apex/com.android.tzdata",
 		"/proc/self/cmdline":              "com.tencent.mobileqq:MSF",

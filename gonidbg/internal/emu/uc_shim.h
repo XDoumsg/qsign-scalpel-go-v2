@@ -30,6 +30,14 @@ uc_err ucs_reg_write(ucs_engine *e, int regid, uint64_t val);
 // out[0..30]=x0..x30, out[31]=sp, out[32]=pc, out[33]=nzcv. (For the tracer.)
 uc_err ucs_read_gpregs(ucs_engine *e, uint64_t *out);
 uc_err ucs_mem_map(ucs_engine *e, uint64_t addr, size_t size, uint32_t prot);
+// ucs_mem_map_ptr maps guest [addr,addr+size) onto caller-owned host memory.
+// Two ranges sharing one host buffer see each other's stores (real MAP_SHARED).
+// The caller retains ownership of host and must keep it alive past unmap.
+uc_err ucs_mem_map_ptr(ucs_engine *e, uint64_t addr, size_t size, uint32_t prot, void *host);
+// ucs_has_mem_map_ptr reports whether the loaded libunicorn exports
+// uc_mem_map_ptr; when 0, aliasing is unavailable and callers must not
+// substitute a copy for it.
+int    ucs_has_mem_map_ptr(void);
 uc_err ucs_mem_unmap(ucs_engine *e, uint64_t addr, size_t size);
 uc_err ucs_mem_protect(ucs_engine *e, uint64_t addr, size_t size, uint32_t prot);
 uc_err ucs_mem_write(ucs_engine *e, uint64_t addr, const void *p, size_t n);
@@ -46,6 +54,13 @@ void  *ucs_context_alloc(ucs_engine *e, uc_err *err);
 uc_err ucs_context_save(ucs_engine *e, void *ctx);
 uc_err ucs_context_restore(ucs_engine *e, void *ctx);
 void   ucs_context_free(ucs_engine *e, void *ctx);
+
+// Executed guest instruction count. ucs_has_instrs is 0 when the counting hook
+// could not be installed, so a caller must not read a zero count as "no work".
+uint64_t ucs_instrs(ucs_engine *e);
+/* Attach the executed-instruction counter on first use (idempotent). */
+int      ucs_enable_instrs(ucs_engine *e);
+int      ucs_has_instrs(ucs_engine *e);
 
 // Hooks. cbid is echoed back to the Go trampoline. The unicorn hook handle is
 // returned in *hookOut for later removal.

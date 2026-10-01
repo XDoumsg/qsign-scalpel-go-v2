@@ -125,8 +125,10 @@ func supportedJNISlots() []int {
 		jniGetJavaVM,
 		220, // GetStringRegion
 		221, // GetStringUTFRegion
+		jniNewWeakGlobalRef,
+		jniDeleteWeakGlobalRef,
 		jniExceptionCheck,
-		232, // GetObjectRefType
+		jniGetObjectRefType,
 	}
 }
 

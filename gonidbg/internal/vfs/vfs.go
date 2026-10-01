@@ -20,16 +20,17 @@ type VFS struct {
 	synth     map[string]func() ([]byte, error) // guest path -> generator
 	pid       int
 	ppid      int
+	uid       int32
 	procName  string // emulated process name (/proc/self/cmdline, status)
 	readDir   func(guest string) ([]DirEntry, bool, error)
-	// fallback is consulted after synth + asset mappings miss. (content, true,
-	// err) supplies/denies a path; (nil, false, nil) falls through. Set by the
-	// emulator from Config.FileResolver.
+	// fallback is consulted after directories and before synth + asset mappings.
+	// (content, true, err) supplies/denies a path; (nil, false, nil) falls
+	// through. Set by the emulator from Config.FileResolver.
 	fallback func(guest string) ([]byte, bool, error)
 }
 
-// SetFallback installs a last-resort resolver for guest paths the built-in
-// synthetic + asset mappings don't cover (the host app's IOResolver).
+// SetFallback installs the host app's IOResolver, consulted before built-in
+// synthetic + asset mappings so it can supply or deny guest paths.
 func (v *VFS) SetFallback(fn func(guest string) ([]byte, bool, error)) { v.fallback = fn }
 
 // SetDirExists installs an optional resolver for directory existence checks.
@@ -81,8 +82,18 @@ func New(assetRoot string, pid int, ppid int, procName string) *VFS {
 		ppid = 2032
 	}
 	v := &VFS{assetRoot: assetRoot, pid: pid, ppid: ppid, procName: procName, synth: map[string]func() ([]byte, error){}}
+	v.SetUID(0)
 	v.registerSynthetic()
 	return v
+}
+
+// SetUID sets the synthetic process credentials. As with Config.UID and the
+// syscall layer, non-positive values use the default Android application UID.
+func (v *VFS) SetUID(uid int32) {
+	if uid <= 0 {
+		uid = 10000
+	}
+	v.uid = uid
 }
 
 // guest path -> host asset path. Returns "" if no static mapping.
@@ -104,8 +115,8 @@ func (v *VFS) hostPath(guest string) string {
 	return ""
 }
 
-// Read returns the bytes backing a guest path, trying synthetic generators
-// first, then static asset mappings.
+// Read returns the bytes backing a guest path, checking directories, the host
+// app's resolver, synthetic generators, then static asset mappings.
 func (v *VFS) Read(guest string) ([]byte, error) {
 	guest = path.Clean(guest)
 	if v.IsDir(guest) {
@@ -132,20 +143,20 @@ func (v *VFS) Read(guest string) ([]byte, error) {
 // Exists reports whether a guest path resolves (for faccessat/stat).
 func (v *VFS) Exists(guest string) bool {
 	guest = path.Clean(guest)
-	if _, ok := v.synth[guest]; ok {
+	if v.IsDir(guest) {
 		return true
 	}
-	if v.IsDir(guest) {
+	if v.fallback != nil {
+		if _, ok, err := v.fallback(guest); ok {
+			return err == nil
+		}
+	}
+	if _, ok := v.synth[guest]; ok {
 		return true
 	}
 	if hp := v.hostPath(guest); hp != "" {
 		_, err := os.Stat(hp)
 		return err == nil
-	}
-	if v.fallback != nil {
-		if _, ok, err := v.fallback(guest); ok && err == nil {
-			return true
-		}
 	}
 	return false
 }
@@ -161,7 +172,7 @@ func (v *VFS) registerSynthetic() {
 		if len(comm) > 15 {
 			comm = comm[len(comm)-15:]
 		}
-		return []byte(fmt.Sprintf("Name:\t%s\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\nUid:\t10000\t10000\t10000\t10000\n", comm, v.pid, v.ppid)), nil
+		return []byte(fmt.Sprintf("Name:\t%s\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\nUid:\t%d\t%d\t%d\t%d\n", comm, v.pid, v.ppid, v.uid, v.uid, v.uid, v.uid)), nil
 	}
 	// /proc/self/maps is filled by the loader once modules are mapped; a stub
 	// keeps early reads from failing.
@@ -175,6 +186,12 @@ func (v *VFS) registerSynthetic() {
 // SetMaps lets the loader publish the real /proc/self/maps after mapping.
 func (v *VFS) SetMaps(content string) {
 	v.synth["/proc/self/maps"] = func() ([]byte, error) { return []byte(content), nil }
+}
+
+// SetMapsGenerator refreshes the maps snapshot on each open. Application
+// FileResolver overrides retain their existing precedence.
+func (v *VFS) SetMapsGenerator(fn func() string) {
+	v.synth["/proc/self/maps"] = func() ([]byte, error) { return []byte(fn()), nil }
 }
 
 // SetAuxv publishes the guest auxiliary vector as /proc/self/auxv.

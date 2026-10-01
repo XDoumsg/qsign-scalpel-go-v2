@@ -9,6 +9,7 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
+	"os"
 )
 
 // Segment is one PT_LOAD region copied into guest memory at Vaddr+base.
@@ -31,29 +32,34 @@ type Reloc struct {
 
 // Sym is a dynamic symbol (imported when Undef, else exported).
 type Sym struct {
-	Name  string
-	Value uint64
-	Size  uint64
-	Undef bool
-	Bind  elf.SymBind
-	Type  elf.SymType
+	Name       string
+	Value      uint64
+	Size       uint64
+	Undef      bool
+	Bind       elf.SymBind
+	Type       elf.SymType
+	Visibility elf.SymVis
+	Section    elf.SectionIndex
 }
 
 // Image is the parsed, ready-to-map representation of one .so.
 type Image struct {
-	Path          string
-	Machine       elf.Machine
-	Segments      []Segment
-	Relocs        []Reloc
-	Syms          []Sym // indexed identically to ELF .dynsym
-	Imports       []string
-	Exports       map[string]uint64 // name -> image-relative addr
-	InitArray     []uint64          // RAW .init_array contents (often all 0 on AArch64 — RELA addends hold the real pointers; read post-relocation from memory instead)
-	InitArrayAddr uint64            // image-relative vaddr of .init_array
-	InitArrayLen  int               // number of entries
-	Init          uint64            // DT_INIT (0 if none)
-	Needed        []string
-	LoadSpan      uint64 // total virtual span to reserve
+	Path           string
+	Machine        elf.Machine
+	Segments       []Segment
+	Relocs         []Reloc
+	Syms           []Sym // indexed identically to ELF .dynsym
+	Imports        []string
+	Exports        map[string]uint64 // name -> image-relative addr
+	InitArray      []uint64          // RAW .init_array contents (often all 0 on AArch64 — RELA addends hold the real pointers; read post-relocation from memory instead)
+	InitArrayAddr  uint64            // image-relative vaddr of .init_array
+	InitArrayLen   int               // number of entries
+	Init           uint64            // DT_INIT (0 if none)
+	Needed         []string
+	LoadSpan       uint64           // total virtual span to reserve
+	ProgramHeaders []elf.ProgHeader // all entries, including non-PT_LOAD
+	PHOffset       uint64
+	PHEntrySize    uint16
 }
 
 // Parse reads the ELF and builds the Image. base is not applied here; all
@@ -69,6 +75,27 @@ func Parse(path string) (*Image, error) {
 		Path:    path,
 		Machine: f.Machine,
 		Exports: map[string]uint64{},
+	}
+	// debug/elf does not expose e_phoff/e_phentsize in FileHeader.
+	h, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	var header [64]byte
+	_, err = h.ReadAt(header[:], 0)
+	_ = h.Close()
+	if err != nil {
+		return nil, fmt.Errorf("read ELF header: %w", err)
+	}
+	if f.Class == elf.ELFCLASS64 {
+		img.PHOffset = f.ByteOrder.Uint64(header[32:40])
+		img.PHEntrySize = f.ByteOrder.Uint16(header[54:56])
+	} else {
+		img.PHOffset = uint64(f.ByteOrder.Uint32(header[28:32]))
+		img.PHEntrySize = f.ByteOrder.Uint16(header[42:44])
+	}
+	for _, p := range f.Progs {
+		img.ProgramHeaders = append(img.ProgramHeaders, p.ProgHeader)
 	}
 	img.Needed, _ = f.DynString(elf.DT_NEEDED)
 
@@ -99,6 +126,7 @@ func Parse(path string) (*Image, error) {
 			img.Syms = append(img.Syms, Sym{
 				Name: s.Name, Value: s.Value, Size: s.Size, Undef: undef,
 				Bind: elf.ST_BIND(s.Info), Type: elf.ST_TYPE(s.Info),
+				Visibility: elf.ST_VISIBILITY(s.Other), Section: s.Section,
 			})
 			if undef {
 				if s.Name != "" {

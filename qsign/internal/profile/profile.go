@@ -1,20 +1,22 @@
 package profile
 
+import guestprofile "github.com/sisi0318/gonidbg/profile"
+
 const (
 	DefaultPackageName          = "com.tencent.mobileqq"
-	PackageUID                  = int32(10272)
-	DefaultPID                  = 20019
-	DefaultPPID                 = 2032
+	PackageUID                  = guestprofile.PackageUID
+	DefaultPID                  = guestprofile.DefaultPID
+	DefaultPPID                 = guestprofile.DefaultPPID
 	ErrnoENOENT                 = 2
 	ErrnoEACCES                 = 13
 	DefaultQSignVersion         = "9.3.70"
 	ReportVersion               = "6.100.248"
-	ReportAndroidOS             = "12"
-	ReportBrand                 = "Redmi"
-	ReportModel                 = "23013RK75C"
+	ReportAndroidOS             = guestprofile.ReportAndroidOS
+	ReportBrand                 = guestprofile.ReportBrand
+	ReportModel                 = guestprofile.ReportModel
 	RandomReadSize              = 8192
-	BuildSDKInt                 = int32(26)
-	ApplicationTargetSDKVersion = int32(29)
+	BuildSDKInt                 = guestprofile.BuildSDKInt
+	ApplicationTargetSDKVersion = guestprofile.ApplicationTargetSDKVersion
 	DefaultRandomSeed           = "qsign-go-deterministic-urandom-seed-0123456789"
 	DefaultBootID               = "64c3a6bf-137c-4736-aaf0-c9686ab91c3f"
 	QSecSignatureMD5            = "90721E0B3A587F77503B6ABEDD960C2E"

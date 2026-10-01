@@ -1,0 +1,120 @@
+package kernel
+
+import (
+	"encoding/binary"
+	"github.com/sisi0318/gonidbg/internal/emu"
+	"github.com/sisi0318/gonidbg/internal/memory"
+	"testing"
+	"time"
+)
+
+func pollTestContext(t *testing.T) (*Context, *testBackend) {
+	t.Helper()
+	b := newTestBackend()
+	m := memory.NewSpace()
+	if err := m.Map(0x1000, 0x2000, emu.ProtRead|emu.ProtWrite, "poll"); err != nil {
+		t.Fatal(err)
+	}
+	return &Context{B: b, Mem: m}, b
+}
+func pollRow(b *testBackend, addr uint64, fd int32, events uint16) {
+	var row [8]byte
+	binary.LittleEndian.PutUint32(row[:], uint32(fd))
+	binary.LittleEndian.PutUint16(row[4:], events)
+	binary.LittleEndian.PutUint16(row[6:], 0xffff)
+	_ = b.MemWrite(addr, row[:])
+}
+func TestPpollABIReadiness(t *testing.T) {
+	c, b := pollTestContext(t)
+	pair := &pipePair{data: []byte("x")}
+	c.fdTable()[10] = &openFile{}
+	c.fdTable()[11] = &openFile{pipe: pair, pipeRead: true}
+	c.fdTable()[12] = &openFile{socket: &socketState{}}
+	for i, fd := range []int32{10, 11, 12, 99, -1} {
+		pollRow(b, 0x1000+uint64(i*8), fd, pollIn|pollOut)
+	}
+	if got := sysPpoll(c, [6]uint64{0x1000, 5, 0x2000}); got != 3 {
+		t.Fatalf("poll=%d", got)
+	}
+	for i, want := range []uint16{pollIn | pollOut, pollIn | pollHup, 0, pollNval, 0} {
+		row, _ := b.MemRead(0x1000+uint64(i*8), 8)
+		if got := binary.LittleEndian.Uint16(row[6:]); got != want {
+			t.Fatalf("row%d=%x want%x", i, got, want)
+		}
+		if binary.LittleEndian.Uint16(row[4:]) != pollIn|pollOut {
+			t.Fatal("events overwritten")
+		}
+	}
+	c.fdTable()[13] = &openFile{pipe: pair}
+	if got := c.pollReadiness(11, pollIn); got != pollIn {
+		t.Fatal(got)
+	}
+	pair.data = nil
+	if got := c.pollReadiness(11, pollIn); got != 0 {
+		t.Fatal(got)
+	}
+	if got := c.pollReadiness(13, pollOut); got != pollOut {
+		t.Fatal(got)
+	}
+	delete(c.files, 11)
+	if got := c.pollReadiness(13, 0); got != pollErr {
+		t.Fatal(got)
+	}
+}
+func TestPpollWaitAndErrors(t *testing.T) {
+	c, b := pollTestContext(t)
+	var ts [16]byte
+	binary.LittleEndian.PutUint64(ts[8:], 123)
+	_ = b.MemWrite(0x2000, ts[:])
+	calls := 0
+	c.PollWait = func(d time.Duration) int64 {
+		calls++
+		if d != 123 {
+			t.Fatal(d)
+		}
+		return 0
+	}
+	if got := sysPpoll(c, [6]uint64{0, 0, 0x2000}); got != 0 || calls != 1 {
+		t.Fatalf("%d calls%d", got, calls)
+	}
+	pair := &pipePair{}
+	c.fdTable()[10] = &openFile{pipe: pair, pipeRead: true}
+	c.fdTable()[11] = &openFile{pipe: pair}
+	pollRow(b, 0x1000, 10, pollIn)
+	c.PollWait = func(time.Duration) int64 { pair.data = []byte("ok"); return 0 }
+	if got := sysPpoll(c, [6]uint64{0x1000, 1, 0x2000}); got != 1 {
+		t.Fatal(got)
+	}
+	for _, ns := range []uint64{1e9, ^uint64(0)} {
+		binary.LittleEndian.PutUint64(ts[8:], ns)
+		_ = b.MemWrite(0x2000, ts[:])
+		if got := sysPpoll(c, [6]uint64{0, 0, 0x2000}); got != -EINVAL {
+			t.Fatal(got)
+		}
+	}
+	if got := sysPpoll(c, [6]uint64{0, 0, 0x9000}); got != -EFAULT {
+		t.Fatal(got)
+	}
+	if got := sysPpoll(c, [6]uint64{0, 1025}); got != -EINVAL {
+		t.Fatal(got)
+	}
+	_ = b.MemWrite(0x2000, make([]byte, 16))
+	c.Mem.Munmap(0x1000, 0x1000)
+	_ = c.Mem.Map(0x1000, 0x1000, emu.ProtRead, "readonly")
+	if got := sysPpoll(c, [6]uint64{0x1000, 1, 0x2000}); got != -EFAULT {
+		t.Fatal(got)
+	}
+}
+func TestRecvfromNoPeerIsNotEOF(t *testing.T) {
+	c, _ := pollTestContext(t)
+	c.fdTable()[10] = &openFile{socket: &socketState{}}
+	c.fdTable()[11] = &openFile{}
+	for _, tc := range []struct {
+		fd   uint64
+		want int64
+	}{{10, -EAGAIN}, {11, -ENOTSOCK}, {99, -EBADF}} {
+		if got := sysRecvfrom(c, [6]uint64{tc.fd, 0x1000, 4}); got != tc.want {
+			t.Fatal(got)
+		}
+	}
+}

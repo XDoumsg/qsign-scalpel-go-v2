@@ -13,12 +13,12 @@ func TestAndroidProperties(t *testing.T) {
 		"ro.product.locale":               "zh-CN",
 		"ro.build.date.utc":               "1673390476",
 		"ro.build.user":                   "",
-		"ro.build.version.security_patch": "2077-2-29",
+		"ro.build.version.security_patch": "",
 		"gsm.version.baseband":            "MOLY.LR12A.R3.MP.V79.P10",
 		"ro.boot.verifiedbootstate":       "green",
 		"ro.soc.model":                    "SM8150",
 		"ro.soc.id":                       "",
-		"ro.product.model":                "MI 9",
+		"ro.product.model":                ReportModel,
 	}
 	for key, want := range cases {
 		if got := props[key]; got != want {
@@ -239,16 +239,17 @@ func TestRuntimeControlsFromEnv(t *testing.T) {
 	}
 }
 
-func TestRuntimeUIDMatchesUnidbgShape(t *testing.T) {
-	if got := RuntimeUID(1673390476, 0); got != 10106 {
-		t.Fatalf("RuntimeUID(epoch) = %d, want 10106", got)
+func TestRuntimeUIDUsesFixedProfile(t *testing.T) {
+	for _, epoch := range []int64{0, 1673390476, 1673390477, -1} {
+		if got := RuntimeUID(epoch, 0); got != PackageUID {
+			t.Fatalf("RuntimeUID(%d) = %d, want %d", epoch, got, PackageUID)
+		}
 	}
 	if got := RuntimeUID(0, 10123); got != 10123 {
 		t.Fatalf("RuntimeUID override = %d", got)
 	}
-	got := RuntimeUID(0, 0)
-	if got < 10106 || got > 10305 {
-		t.Fatalf("RuntimeUID(dynamic) = %d, want 10106..10305", got)
+	if got := RuntimeUID(0, -1); got != PackageUID {
+		t.Fatalf("RuntimeUID invalid override = %d", got)
 	}
 }
 

@@ -67,6 +67,34 @@ func (s *Space) Mmap(size uint64, prot int, desc string) uint64 {
 	return addr
 }
 
+// MmapChecked finds a free range without wrapping or overlapping fixed maps.
+// Failure leaves both the cursor and mapping ledger unchanged.
+func (s *Space) MmapChecked(size uint64, prot int, desc string) (uint64, error) {
+	if size == 0 || size > ^uint64(0)-(PageSize-1) {
+		return 0, fmt.Errorf("memory: invalid allocation size")
+	}
+	size = pageUp(size)
+	addr := s.mmapTop
+	for _, r := range s.regions {
+		if addr > ^uint64(0)-size {
+			return 0, fmt.Errorf("memory: address overflow")
+		}
+		if r.End() <= addr {
+			continue
+		}
+		if addr+size <= r.Addr {
+			break
+		}
+		addr = r.End()
+	}
+	if addr > ^uint64(0)-size {
+		return 0, fmt.Errorf("memory: address overflow")
+	}
+	s.mmapTop = addr + size
+	s.insert(Region{addr, size, prot, desc})
+	return addr, nil
+}
+
 // Munmap releases [addr,addr+size). Partial unmaps split the region.
 func (s *Space) Munmap(addr, size uint64) {
 	addr &^= PageSize - 1
@@ -91,19 +119,45 @@ func (s *Space) Munmap(addr, size uint64) {
 
 // Protect changes protection over a range that must already be mapped.
 func (s *Space) Protect(addr, size uint64, prot int) error {
-	addr &^= PageSize - 1
-	end := addr + pageUp(size)
-	hit := false
-	for i := range s.regions {
-		r := &s.regions[i]
-		if r.Addr >= addr && r.End() <= end {
-			r.Prot = prot
-			hit = true
+	if addr%PageSize != 0 || size > ^uint64(0)-(PageSize-1) {
+		return fmt.Errorf("memory: invalid protection range")
+	}
+	size = pageUp(size)
+	if size == 0 {
+		return nil
+	}
+	end := addr + size
+	if end < addr {
+		return fmt.Errorf("memory: protection range overflow")
+	}
+	// Validate before changing any region, including ranges crossing a hole.
+	for pos := addr; pos < end; {
+		r, ok := s.Find(pos)
+		if !ok || r.End() <= pos {
+			return fmt.Errorf("memory: unmapped protection address 0x%x", pos)
+		}
+		pos = r.End()
+	}
+	out := make([]Region, 0, len(s.regions)+2)
+	for _, r := range s.regions {
+		if r.End() <= addr || r.Addr >= end {
+			out = append(out, r)
+			continue
+		}
+		lo, hi := r.Addr, r.End()
+		if lo < addr {
+			out = append(out, Region{lo, addr - lo, r.Prot, r.Desc})
+			lo = addr
+		}
+		if hi > end {
+			hi = end
+		}
+		out = append(out, Region{lo, hi - lo, prot, r.Desc})
+		if hi < r.End() {
+			out = append(out, Region{hi, r.End() - hi, r.Prot, r.Desc})
 		}
 	}
-	if !hit {
-		return fmt.Errorf("memory: mprotect 0x%x+0x%x covers no full region", addr, size)
-	}
+	s.regions = out
 	return nil
 }
 

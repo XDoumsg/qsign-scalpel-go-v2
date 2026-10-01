@@ -46,7 +46,12 @@ func (e *Emulator) SetNotFoundClasses(names []string) {
 
 func (e *Emulator) LoadDex(path string) (int, error) { return e.vm.LoadDexFile(path) }
 
-func (e *Emulator) GuestExited() (bool, int) { return e.kctx.Exited, e.kctx.ExitCode }
+func (e *Emulator) GuestExited() (bool, int) {
+	if e == nil || e.kctx == nil {
+		return false, 0
+	}
+	return e.kctx.Exited, e.kctx.ExitCode
+}
 
 func (e *Emulator) Engine() string { return e.engine }
 
@@ -124,15 +129,33 @@ func New(cfg Config) (*Emulator, error) {
 			fmt.Printf("[dex] %s -> %d classes\n", cfg.DexPath, nc)
 		}
 	}
-	registerHostFns(e) // libc functions we implement in Go (need no libc init)
+	e.fs.SetMapsGenerator(e.ProcMaps)
+	if err := registerHostFns(e); err != nil {
+		_ = be.Close()
+		return nil, err
+	}
 	e.errno = e.Alloc(4, emu.ProtRead|emu.ProtWrite)
 	ppid := cfg.PPid
 	if ppid <= 0 {
 		ppid = defaultPPid
 	}
-	e.kctx = &kernel.Context{B: be, Mem: e.mem, VFS: e.fs, Pid: pid, PPid: ppid, Verbose: cfg.Verbose, Epoch: cfg.Epoch, ErrnoAddr: e.errno, UID: cfg.UID}
+	e.kctx = &kernel.Context{B: be, Mem: e.mem, VFS: e.fs, Pid: pid, PPid: ppid, Verbose: cfg.Verbose, Epoch: cfg.Epoch, ErrnoAddr: e.errno, UID: cfg.UID, RandomSource: e.randomSource()}
 	e.kctx.CurrentTID = e.currentThreadID
+	// Record the main thread as the running thread from the start. Guest work is
+	// charged to the thread that performed it, and the only other place that
+	// information is supplied is a fiber switch, so without this the main
+	// thread's execution would be billed to no thread at all.
+	//
+	// This must use the same thread id guest syscalls observe, not the raw
+	// configured pid: an unset pid is 0 here, which is not a thread the guest can
+	// name, so the work would be filed under a bogus id and every real thread's
+	// CLOCK_THREAD_CPUTIME_ID would read back as zero.
+	e.kctx.SyncGuestWork(e.currentThreadID(), e.currentThreadID())
+	e.kctx.ThreadExists = e.guestThreadExists
 	e.kctx.CloneThread = e.cloneThread
+	e.kctx.PollWait = e.parkPoll
+	e.kctx.PipeReadWait = e.parkPipeRead
+	e.kctx.SignalWait = e.parkSignalWait
 	e.kctx.TraceContext = func(pc, lr uint64) string {
 		thread := "main"
 		if e.curFiber != nil {
@@ -150,6 +173,15 @@ func New(cfg Config) (*Emulator, error) {
 	}
 	if err := be.MemMap(tlsBase, tlsSize, emu.ProtRead|emu.ProtWrite); err != nil {
 		return nil, fmt.Errorf("map tls: %w", err)
+	}
+	for _, r := range []memory.Region{
+		{Addr: stubBase, Size: stubSize, Prot: emu.ProtAll, Desc: "[stubs]"},
+		{Addr: stackBase, Size: stackSize, Prot: emu.ProtRead | emu.ProtWrite, Desc: "[stack]"},
+		{Addr: tlsBase, Size: tlsSize, Prot: emu.ProtRead | emu.ProtWrite, Desc: "[tls]"},
+	} {
+		if err := e.mem.Map(r.Addr, r.Size, r.Prot, r.Desc); err != nil {
+			return nil, fmt.Errorf("track fixed mapping %s: %w", r.Desc, err)
+		}
 	}
 	// SP near top of stack (16-aligned).
 	_ = be.RegWrite(emu.RegSP, stackBase+stackSize-0x200)
@@ -262,6 +294,13 @@ func (e *Emulator) LoadModule(path, name string) (*Module, error) {
 		}
 	}
 	m := &Module{Name: name, Base: base, Img: img}
+	if e.cfg.ModuleGuestPath != nil {
+		m.GuestPath = e.cfg.ModuleGuestPath(name)
+	}
+	// A host-loaded ELF may have no guest-visible file. Only bind identity
+	// through the explicitly configured guest path; never infer it from path.
+	// Failure leaves the existing loader-only (inode zero) representation.
+	m.fileIdentity, _ = e.kctx.RegisterFileIdentity(m.GuestPath)
 	e.modules = append(e.modules, m)
 	if e.cfg.Verbose {
 		fmt.Printf("[load] %-20s base=0x%x span=0x%x exports=%d\n", name, base, span, len(img.Exports))
@@ -270,6 +309,9 @@ func (e *Emulator) LoadModule(path, name string) (*Module, error) {
 }
 
 func (e *Emulator) resolveSymbol(name string) (uint64, bool) {
+	if name == "dl_iterate_phdr" {
+		return e.makePHDRBridge(), true
+	}
 	if fn, ok := e.hostByName[name]; ok { // Go override for libc funcs needing init
 		a := e.makeStub("host:" + name)
 		e.hostImpl[a] = fn
@@ -363,6 +405,11 @@ func (e *Emulator) onInterrupt(b emu.Backend, intno uint32) {
 	// Scheduler hooks (futex / nanosleep) drive cooperative switching — futex
 	// WAKE wakes parked fibers regardless of caller; WAIT/sleep yield a fiber.
 	num, _ := b.RegRead(emu.RegX8)
+	if num == 139 {
+		e.returnGuestSignal(b)
+		return
+	}
+	e.ensureSignalDelivery()
 	if e.handleSchedSyscall(b, num) {
 		return
 	}
@@ -375,6 +422,7 @@ func (e *Emulator) onInterrupt(b emu.Backend, intno uint32) {
 		return
 	}
 	e.kctx.Dispatch()
+	e.deliverPendingSignal()
 	e.afterKernelSyscallYield(b, num)
 	// Preempt the running fiber after a serviced syscall (a clean instruction
 	// boundary, so its full context snapshots correctly) when its slice is spent.
@@ -387,7 +435,26 @@ func (e *Emulator) onInterrupt(b emu.Backend, intno uint32) {
 	}
 }
 
-func (e *Emulator) CallFunc(addr uint64, args ...uint64) (uint64, error) {
+func (e *Emulator) CallFunc(addr uint64, args ...uint64) (result uint64, callErr error) {
+	if e.mainExited {
+		return 0, fmt.Errorf("guest main thread has exited")
+	}
+	// Only the outer main-thread call owns cleanup. Suspended fibers and
+	// enclosing guest callbacks must retain their snapshots across nested calls.
+	if e.curFiber == nil && e.phdrCallSnapshots == nil {
+		e.phdrCallSnapshots = make(map[uint64]uint64)
+		defer func() {
+			if e.kctx != nil {
+				e.kctx.ReleaseSignalFrame(e.currentThreadID())
+			}
+			if callErr != nil {
+				for ptr, size := range e.phdrCallSnapshots {
+					e.releasePHDRSnapshot(e.be, ptr, size)
+				}
+			}
+			e.phdrCallSnapshots = nil
+		}()
+	}
 	regs := []emu.Reg{emu.RegX0, emu.RegX1, emu.RegX2, emu.RegX3, emu.RegX4, emu.RegX5, emu.RegX6, emu.RegX7}
 	if len(args) > len(regs) {
 		return 0, fmt.Errorf("CallFunc: >8 args not supported")
@@ -404,10 +471,28 @@ func (e *Emulator) CallFunc(addr uint64, args ...uint64) (uint64, error) {
 	start := addr
 	for {
 		e.mainYield = false
+		_ = e.be.RegWrite(emu.RegPC, start)
+		e.deliverPendingSignal()
+		start, _ = e.be.RegRead(emu.RegPC)
 		if err := e.be.Start(start, sentinel); err != nil {
 			return 0, fmt.Errorf("emu_start @0x%x: %w", start, err)
 		}
+		if e.mainExited {
+			return 0, fmt.Errorf("guest main thread has exited")
+		}
 		pc, _ := e.be.RegRead(emu.RegPC)
+		if e.mainJoin != nil {
+			if err := e.driveMainJoin(); err != nil {
+				return 0, err
+			}
+			start = pc
+			continue
+		}
+		if e.mainPoll != nil {
+			if err := e.driveMainPoll(); err != nil { return 0, err }
+			start = pc
+			continue
+		}
 		if pc == sentinel || !e.mainYield {
 			break
 		}

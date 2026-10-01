@@ -31,10 +31,8 @@ func main() {
 		os.Exit(1)
 	}
 	version := profile.DefaultQSignVersion
-	if mode == "compare-baseline" {
-		if override := strings.TrimSpace(os.Getenv("QSIGN_VERSION")); override != "" {
-			version = override
-		}
+	if override := strings.TrimSpace(os.Getenv("QSIGN_VERSION")); override != "" {
+		version = override
 	}
 	protocol, err := cfg.MustProtocol(version)
 	if err != nil {
