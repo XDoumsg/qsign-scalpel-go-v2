@@ -65,6 +65,14 @@
 
 ## 推进日志
 
+- 第111轮补充七（第15轮：TestJNI 根因修复 + 工作区入库；结论：**TestJNI 已修，backlog 已纳入版本控制**）：
+  - **TestJNI 根因（此前多轮记为"既有、与本轮无关、不声称修复"，本轮定位并修复）**：并非 JNI 实现缺陷，而是**探针自身的用法违反 JNI 契约**。用插桩版探针（把六个分量打进半字节）定位到 `same=0`，其余 ver=1/ul=5/al=3/pend=1/clr=1 全部正确。原因是 `native.c` 以 `got == s` 比较两个引用是否为同一对象。
+  - **JNI 不保证同一对象的两个引用取值相等**，比较句柄不是合法的同一性判定，必须用 `IsSameObject`（槽 24）。本仓库的 `GetObjectArrayElement` 返回**新的** local ref 是**正确**行为（`TestJNIObjectArraysOwnObjects` 一直如此断言，并检查 `GetObjectRefType`==LocalRefType）。
+  - **一次被证据推翻的尝试（记录以备后续）**：我曾先改实现，让 `GetObjectArrayElement` 复用已有 local 句柄以使 `got == s` 成立。该改动使 `TestJNI` 通过，但**打破了 `TestJNIObjectArraysOwnObjects`**（`Get must return fresh local`）。经查 Android 官方 JNI 指引（同一对象可有不同引用值，需用 `IsSameObject`）确认既有测试正确、我的改动错误，遂**完整回退**（`dvm` 与 handler 均还原，未留下未使用代码）。最终修法只改探针一行：`got == s` → `IsSameObject(got, s)`，`native.so` 用原工具链（zig cc, aarch64-linux-musl）重建，**未改动任何 VM 行为**。
+  - **TestJNI 现为非空转**：负控（令 `IsSameObject` 恒假）使测试以原签名 `jni_probe = 11, want 12` 失败，还原后通过。
+  - **工作区入库**：295 项未提交变更中，本地 IDA 数据库（`*.id0/id1/id2/nam/til`，合计约 56MB）与反编译导出目录 `*_export_for_ai/`（约 96MB）加入 `.gitignore`——全仓此前**从无**任何 `_export_for_ai` 或 IDA 库文件被跟踪，与既有惯例一致；`third_party/src/dynarmic` 的 dirty 状态为本地构建产物，保持不动。已提交 293 个文件，**`docs/qsign-detection-compatibility-backlog.md` 至此纳入版本控制**（此前为未跟踪，第14轮曾被误写清零、仅靠会话记录恢复，该风险已消除）。
+  - 回归：`gonidbg` 全量（emulator 由"仅 TestJNI 失败"变为**全绿**）、`internal/...`+`dvm` 三 tag 组合、`go vet`、`qrapi-compat` 均通过；`qsign/internal/session` 的 `TestManagerSessionSignMatchesBaselineShape` 仍因 unicorn 单次签名约 120s 超过 60s 会话超时而失败——**既有缺口，pristine HEAD 同样失败，与本轮 JNI 改动无关**。
+
 - 第111轮补充六（第14轮：负控决定性验证 + 六项 sign 复验；结论：**"禁止假成功"由测试强制，六项 sign 无回归**）：
   - **对 objective 的"禁止周期 copy / 假成功"做决定性负控。** 此前的共享映射测试是正向验证，本轮补上反向验证：把 unicorn 的 `MemMapAlias` 临时改为"不动用调用方缓冲、直接映射一块私有区域"——正是 objective 禁止的**假成功**实现。结果三个别名测试立即失败，且失败信息直指要害：
     - `TestSharedAliasVisibilityNative`：`B observed "\x00..." want "SHARED-VIA-ALIAS" (mappings are not shared)`
