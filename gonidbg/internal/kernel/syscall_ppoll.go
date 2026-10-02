@@ -18,6 +18,32 @@ const (
 	pollWrNorm uint16 = 0x100
 )
 
+// pollReadinessCanChange reports whether a descriptor's revents can differ from
+// what pollReadiness reports right now.
+//
+// A socket here is socketState: identity and SO_REUSEADDR/SO_KEEPALIVE flags,
+// with no transport, peer, or connection state, and sysConnect only records a
+// path. Nothing can ever deliver data, signal EOF, or raise an error on it, so
+// its revents are constant, and re-scanning after a wait cannot produce a
+// different answer. On real hardware such a socket would complete its
+// connection (or fail) and poll would return early; waiting out the full
+// timeout here models a state change that this kernel cannot produce.
+//
+// Everything else is treated as changeable, so the wait is preserved: a pipe
+// reader blocks until a writer sends or closes, which is a real transition this
+// kernel does model, and an unmapped fd is already reported as POLLNVAL.
+func (c *Context) pollReadinessCanChange(fd int32) bool {
+	if fd < 0 {
+		// A negative fd is ignored outright; it never contributes a transition.
+		return false
+	}
+	f := c.fdTable()[fd]
+	if f == nil {
+		return false
+	}
+	return f.socket == nil
+}
+
 // pollReadiness models only the transports implemented by this kernel. Pipes
 // have an unbounded buffer, hence an open writer is always writable. A socket
 // has no peer/transport: it cannot claim data, EOF, or writable transport space.
@@ -139,8 +165,27 @@ func ppoll(c *Context, a [6]uint64, probe bool) int64 {
 		}
 		return count
 	}
+	// canChange reports whether the wait could produce a different result than
+	// the scan just computed.
+	//
+	// With no descriptors there is nothing to become ready, but poll(NULL, 0, t)
+	// is the standard portable sleep and the timeout itself is the whole
+	// contract, so the wait is kept. A descriptor whose revents cannot change
+	// (an unpeered socket) is the case where waiting models nothing: on real
+	// hardware it would complete its connection and return early, while here the
+	// rescan can only repeat the same answer. Every other descriptor keeps the
+	// wait, because a pipe really can gain data or lose its writer.
+	canChange := nfds == 0
+	if !canChange {
+		for i := uint64(0); i < nfds; i++ {
+			if c.pollReadinessCanChange(int32(binary.LittleEndian.Uint32(data[i*8:]))) {
+				canChange = true
+				break
+			}
+		}
+	}
 	count := scan()
-	if count == 0 && timeout != 0 && !probe {
+	if count == 0 && timeout != 0 && !probe && canChange {
 		if c.PollWait != nil {
 			if result := c.PollWait(timeout); result < 0 {
 				return result

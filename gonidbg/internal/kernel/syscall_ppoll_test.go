@@ -118,3 +118,95 @@ func TestRecvfromNoPeerIsNotEOF(t *testing.T) {
 		}
 	}
 }
+
+// An unpeered socket can never change its revents, so a timeout spent on it
+// models a transition this kernel cannot produce. Waiting must be skipped.
+func TestPpollUnpeeredSocketDoesNotWait(t *testing.T) {
+	c, b := pollTestContext(t)
+	// A connected-looking AF_UNIX socket: sysConnect only records a path, so it
+	// still has no transport and no way to become readable or writable.
+	c.fdTable()[3] = &openFile{path: "socket", chardev: true, socket: &socketState{}}
+	var ts [16]byte
+	binary.LittleEndian.PutUint64(ts[8:], uint64(250*time.Millisecond))
+	_ = b.MemWrite(0x2000, ts[:])
+	pollRow(b, 0x1000, 3, 0)
+
+	calls := 0
+	c.PollWait = func(time.Duration) int64 { calls++; return 0 }
+	if got := sysPpoll(c, [6]uint64{0x1000, 1, 0x2000}); got != 0 {
+		t.Fatalf("poll=%d", got)
+	}
+	if calls != 0 {
+		t.Fatalf("waited %d times on an unpeered socket", calls)
+	}
+	// revents is still written, and must stay zero: nothing was ready.
+	row, _ := b.MemRead(0x1000, 8)
+	if got := binary.LittleEndian.Uint16(row[6:]); got != 0 {
+		t.Fatalf("revents=%x", got)
+	}
+}
+
+// A pipe reader genuinely blocks until a writer sends or closes, which is a
+// transition this kernel does model. The wait must survive the change above.
+func TestPpollPipeStillWaits(t *testing.T) {
+	c, b := pollTestContext(t)
+	pair := &pipePair{}
+	c.fdTable()[10] = &openFile{pipe: pair, pipeRead: true}
+	c.fdTable()[11] = &openFile{pipe: pair}
+	var ts [16]byte
+	binary.LittleEndian.PutUint64(ts[8:], uint64(250*time.Millisecond))
+	_ = b.MemWrite(0x2000, ts[:])
+	pollRow(b, 0x1000, 10, pollIn)
+
+	calls := 0
+	c.PollWait = func(time.Duration) int64 { calls++; pair.data = []byte("x"); return 0 }
+	if got := sysPpoll(c, [6]uint64{0x1000, 1, 0x2000}); got != 1 {
+		t.Fatalf("poll=%d", got)
+	}
+	if calls != 1 {
+		t.Fatalf("pipe reader waited %d times, want 1", calls)
+	}
+}
+
+// poll(NULL, 0, timeout) is the portable sleep: with no descriptors the timeout
+// is the entire contract, so the wait must be kept even though nothing can
+// become ready.
+func TestPpollNoDescriptorsStillSleeps(t *testing.T) {
+	c, b := pollTestContext(t)
+	var ts [16]byte
+	binary.LittleEndian.PutUint64(ts[8:], uint64(250*time.Millisecond))
+	_ = b.MemWrite(0x2000, ts[:])
+
+	calls := 0
+	c.PollWait = func(time.Duration) int64 { calls++; return 0 }
+	if got := sysPpoll(c, [6]uint64{0, 0, 0x2000}); got != 0 {
+		t.Fatalf("poll=%d", got)
+	}
+	if calls != 1 {
+		t.Fatalf("poll(NULL,0,t) waited %d times, want 1", calls)
+	}
+}
+
+// A missing fd is POLLNVAL immediately and cannot change either; a mixed set
+// containing a real pipe must still wait.
+func TestPpollMixedSetWaitsForPipe(t *testing.T) {
+	c, b := pollTestContext(t)
+	pair := &pipePair{}
+	c.fdTable()[10] = &openFile{socket: &socketState{}}
+	c.fdTable()[11] = &openFile{pipe: pair, pipeRead: true}
+	c.fdTable()[12] = &openFile{pipe: pair}
+	var ts [16]byte
+	binary.LittleEndian.PutUint64(ts[8:], uint64(250*time.Millisecond))
+	_ = b.MemWrite(0x2000, ts[:])
+	pollRow(b, 0x1000, 10, 0)
+	pollRow(b, 0x1008, 11, pollIn)
+
+	calls := 0
+	c.PollWait = func(time.Duration) int64 { calls++; pair.data = []byte("x"); return 0 }
+	if got := sysPpoll(c, [6]uint64{0x1000, 2, 0x2000}); got != 1 {
+		t.Fatalf("poll=%d", got)
+	}
+	if calls != 1 {
+		t.Fatalf("mixed set waited %d times, want 1", calls)
+	}
+}
