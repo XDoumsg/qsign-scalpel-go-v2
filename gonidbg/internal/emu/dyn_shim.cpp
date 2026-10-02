@@ -51,7 +51,7 @@ struct Mem {
 	static constexpr size_t PT_ENTRIES = size_t(1) << (PT_BITS - 12);
 
 	void **ptbl = nullptr; // [va>>12] -> host page; consumed by config.page_table
-	void **access_table = nullptr; // JIT data fast path, RW pages only
+	void **access_table = nullptr; // JIT data fast path: mapped + readable pages
 	std::unordered_map<uint64_t, uint32_t> permissions;
 	std::unordered_map<uint64_t, uint8_t *> far_pages;
 	std::vector<std::pair<uint64_t, uint64_t>> mapped_ranges; // page-index half-open ranges
@@ -71,10 +71,33 @@ struct Mem {
 		}
 		return true;
 	}
+	// access_table is the table dynarmic's JIT actually dereferences, so an
+	// entry must be non-null for every page the guest is allowed to read.
+	// Deriving it from ptbl + permissions in one place keeps the two tables
+	// consistent no matter whether a page is created before or after its
+	// permission is known: protect() can run before the page exists, and page()
+	// can run before protect().
+	//
+	// Only read permission is required. Requiring write as well (as an earlier
+	// revision did) left every read-only page - which in this guest is
+	// essentially the whole image, code included - with a null entry, so
+	// dynarmic fell back to the C++ callbacks for every read and instruction
+	// fetch instead of using the direct page-table path.
+	void sync_access(uint64_t pg) {
+		if (pg >= PT_ENTRIES) return;
+		void *host = ptbl[pg];
+		auto it = permissions.find(pg);
+		bool readable = it != permissions.end() && (it->second & 1) != 0;
+		access_table[pg] = (host != nullptr && readable) ? host : nullptr;
+	}
+
 	void protect(uint64_t addr,uint64_t size,uint32_t prot) {
-		for(uint64_t pg=addr>>12;pg<(addr+size)>>12;++pg) {
-			permissions[pg]=prot;
-			if(pg<PT_ENTRIES) access_table[pg]=(prot&3)==3?ptbl[pg]:nullptr;
+		if (size == 0) return;
+		uint64_t first = addr >> 12;
+		uint64_t last = (addr + size - 1) >> 12; // inclusive; covers an unaligned tail
+		for (uint64_t pg = first; pg <= last; ++pg) {
+			permissions[pg] = prot;
+			sync_access(pg);
 		}
 	}
 
@@ -102,8 +125,7 @@ struct Mem {
 			if (!create) return nullptr;
 			uint8_t *buf = static_cast<uint8_t *>(std::calloc(1, PAGE));
 			ptbl[pg] = buf;
-			auto perm=permissions.find(pg);
-			if(perm!=permissions.end() && (perm->second&3)==3) access_table[pg]=buf;
+			sync_access(pg); // a page created after its protect() still needs an entry
 			return buf;
 		}
 		auto it = far_pages.find(pg);
@@ -145,6 +167,7 @@ struct Mem {
 			uint8_t *page = host + p;
 			uint64_t pg = (addr + p) >> 12;
 			ptbl[pg] = page;
+			sync_access(pg); // aliased pages must reach the JIT fast path too
 			// Count every guest address that references this host page so the
 			// last unmap releases it and an earlier one does not. The buffer
 			// itself belongs to the caller (see free_shared), not to Mem.
@@ -162,9 +185,9 @@ struct Mem {
 			uint64_t pg = p >> 12;
 			permissions.erase(pg);
 			if (pg < PT_ENTRIES) {
-				access_table[pg]=nullptr;
 				uint8_t *owner = static_cast<uint8_t *>(ptbl[pg]);
 				ptbl[pg] = nullptr;
+				sync_access(pg); // ptbl is now null, so the entry clears
 				if (!owner) continue;
 				// Detach this guest address. The bytes stay alive: they are
 				// owned by the caller's shared buffer and other mappings may
@@ -513,6 +536,11 @@ A64::Jit *make_jit(Engine *e) {
 	// loads/stores (no callback) — this is what makes dynarmic fast. Callbacks
 	// remain the fallback for unmapped pages and accesses that straddle a page
 	// boundary (our pages aren't contiguous in host memory).
+	//
+	// access_table, not ptbl: the JIT must not reach a page the guest has no read
+	// permission for. Mem::sync_access keeps it a faithful view of ptbl filtered
+	// by permissions, so read-only pages (the whole mapped image) still take the
+	// fast path.
 	e->config.page_table = e->mem.access_table;
 	e->config.page_table_address_space_bits = PT_BITS;
 	e->config.silently_mirror_page_table = false; // out-of-range addr -> callback (correct)
@@ -636,15 +664,26 @@ int dyn_mem_alias(dyn_engine *h, uint64_t addr, void *host, uint64_t size, uint3
 	e->mem.protect(addr, size, prot);
 	return DYN_OK;
 }
+
+// invalidate_range drops compiled blocks overlapping [addr, addr+size).
+//
+// InvalidateCacheRange builds a closed interval ending at start+length-1, so a
+// zero length would underflow to a range covering everything; guard it here
+// rather than clearing the whole cache for a no-op request.
+static void invalidate_range(A64::Jit *jit, uint64_t addr, uint64_t size) {
+	if (size != 0) jit->InvalidateCacheRange(addr, size);
+}
+
 int dyn_mem_unmap(dyn_engine *h, uint64_t addr, uint64_t size) {
 	auto e = reinterpret_cast<Engine *>(h);
 	clear_exclusive(e);
 	e->mem.unmap(addr, size);
-	e->jit->ClearCache();
+	invalidate_range(e->jit, addr, size); // range, not whole cache
 	return DYN_OK;
 }
 int dyn_mem_protect(dyn_engine *h, uint64_t addr, uint64_t size, uint32_t prot) {
- auto e=reinterpret_cast<Engine *>(h); clear_exclusive(e); e->mem.protect(addr,size,prot); e->jit->ClearCache();
+ auto e=reinterpret_cast<Engine *>(h); clear_exclusive(e); e->mem.protect(addr,size,prot);
+ invalidate_range(e->jit, addr, size); // range, not whole cache
  return DYN_OK;
 }
 int dyn_mem_write(dyn_engine *h, uint64_t addr, const void *p, uint64_t n) {
@@ -759,6 +798,15 @@ int dyn_emu_stop(dyn_engine *h) {
 void dyn_flush_cache(dyn_engine *h) {
 	Engine *e = reinterpret_cast<Engine *>(h);
 	if (e && e->jit) e->jit->ClearCache(); // drop compiled blocks after a patch
+}
+
+// dyn_flush_cache_range drops only the compiled blocks overlapping
+// [addr, addr+size). Callers that rewrote a known range use this instead of
+// dyn_flush_cache, which drops every block and forces the whole image to be
+// re-translated.
+void dyn_flush_cache_range(dyn_engine *h, uint64_t addr, uint64_t size) {
+	Engine *e = reinterpret_cast<Engine *>(h);
+	if (e && e->jit) invalidate_range(e->jit, addr, size);
 }
 
 void dyn_set_intr_cb(dyn_engine *h, uint64_t cbid) { reinterpret_cast<Engine *>(h)->intr_cbid = cbid; }

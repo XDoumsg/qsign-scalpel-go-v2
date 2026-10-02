@@ -76,6 +76,9 @@ int dyn_emu_stop(dyn_engine *e);
 
 // dyn_flush_cache drops all compiled blocks (call after patching guest code).
 void dyn_flush_cache(dyn_engine *e);
+// dyn_flush_cache_range drops only the compiled blocks overlapping
+// [addr, addr+size); a zero size is a no-op.
+void dyn_flush_cache_range(dyn_engine *e, uint64_t addr, uint64_t size);
 
 // CPU context save/restore for cooperative thread switching: snapshots the full
 // register file (X0..X30, SP, PC, PSTATE, TPIDR, V0..V31, FPCR, FPSR) into an

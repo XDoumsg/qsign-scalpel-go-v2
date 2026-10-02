@@ -418,7 +418,15 @@ func sysMadvise(c *Context, a [6]uint64) int64 {
 				return -EFAULT
 			}
 		}
-		if err := c.B.FlushCache(); err != nil {
+		// Only [addr, addr+pageUp(length)) was rewritten, so invalidate exactly
+		// that span. Dropping every compiled block instead would force the whole
+		// image to be re-translated, which dwarfs the cost of the write itself.
+		// Backends without range invalidation fall back to the full flush.
+		if fr, ok := c.B.(emu.RangeCacheFlusher); ok {
+			if err := fr.FlushCacheRange(addr, pageUp(length)); err != nil {
+				return -EFAULT
+			}
+		} else if err := c.B.FlushCache(); err != nil {
 			return -EFAULT
 		}
 	}
