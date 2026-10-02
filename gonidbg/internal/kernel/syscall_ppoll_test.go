@@ -210,3 +210,51 @@ func TestPpollMixedSetWaitsForPipe(t *testing.T) {
 		t.Fatalf("mixed set waited %d times, want 1", calls)
 	}
 }
+
+// A socket whose connect failed must report POLLERR to a polling caller and
+// must not park. Reporting success from connect while readiness stayed
+// permanently zero is what stranded a polling caller in a retry loop.
+func TestPpollReportsFailedSocketConnection(t *testing.T) {
+	c, b := pollTestContext(t)
+	fd := sysSocket(c, [6]uint64{1, 1, 0})
+
+	// AF_UNIX sockaddr: u16 family, then a NUL-terminated path.
+	sa := []byte{1, 0, '/', 'x', 0}
+	if err := b.MemWrite(0x1100, sa); err != nil {
+		t.Fatal(err)
+	}
+	if got := sysConnect(c, [6]uint64{uint64(fd), 0x1100, uint64(len(sa))}); got != -ENOENT {
+		t.Fatalf("connect=%d want ENOENT", got)
+	}
+	if got := c.pollReadiness(int32(fd), pollIn|pollOut); got != pollErr {
+		t.Fatalf("readiness=%#x want POLLERR", got)
+	}
+	if c.pollReadinessCanChange(int32(fd)) {
+		t.Fatal("failed socket must not claim a changeable readiness")
+	}
+	// The wait must be skipped entirely: no PollWait call is made.
+	calls := 0
+	c.PollWait = func(time.Duration) int64 { calls++; return 0 }
+	pollRow(b, 0x1000, int32(fd), pollOut)
+	if got := sysPpoll(c, [6]uint64{0x1000, 1, 0x1800, 0, 0, 0}); got != 1 {
+		t.Fatalf("ppoll=%d want 1", got)
+	}
+	if calls != 0 {
+		t.Fatalf("PollWait called %d times, want 0", calls)
+	}
+}
+
+// sendto/recvfrom surface the connection error rather than a fake success.
+func TestFailedSocketIoReportsConnectionError(t *testing.T) {
+	c, _ := pollTestContext(t)
+	fd := sysSocket(c, [6]uint64{1, 1, 0})
+	f := c.fdTable()[int32(fd)]
+	f.socket.conn = connFailed
+	f.socket.connErrno = ENOENT
+	if got := sysSendto(c, [6]uint64{uint64(fd), 0x1000, 16, 0, 0, 0}); got != -ENOENT {
+		t.Fatalf("sendto=%d want ENOENT", got)
+	}
+	if got := sysRecvfrom(c, [6]uint64{uint64(fd), 0x1000, 16, 0, 0, 0}); got != -ENOENT {
+		t.Fatalf("recvfrom=%d want ENOENT", got)
+	}
+}

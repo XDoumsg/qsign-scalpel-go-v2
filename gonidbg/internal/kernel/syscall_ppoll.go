@@ -21,13 +21,14 @@ const (
 // pollReadinessCanChange reports whether a descriptor's revents can differ from
 // what pollReadiness reports right now.
 //
-// A socket here is socketState: identity and SO_REUSEADDR/SO_KEEPALIVE flags,
-// with no transport, peer, or connection state, and sysConnect only records a
-// path. Nothing can ever deliver data, signal EOF, or raise an error on it, so
-// its revents are constant, and re-scanning after a wait cannot produce a
-// different answer. On real hardware such a socket would complete its
-// connection (or fail) and poll would return early; waiting out the full
-// timeout here models a state change that this kernel cannot produce.
+// A socket here is socketState: identity, SO_REUSEADDR/SO_KEEPALIVE flags, and
+// the outcome of its last connect. There is no transport and no peer. A failed
+// connect is already terminal: readiness reports POLLERR and no rescan can
+// change that, so the wait is skipped and the caller learns immediately. A
+// successfully connected socket has no data path in this kernel either, so its
+// revents are equally constant. On real hardware such a socket would carry data
+// or lose its peer and poll would return early; waiting out the full timeout
+// here models a state change that this kernel cannot produce.
 //
 // Everything else is treated as changeable, so the wait is preserved: a pipe
 // reader blocks until a writer sends or closes, which is a real transition this
@@ -46,7 +47,9 @@ func (c *Context) pollReadinessCanChange(fd int32) bool {
 
 // pollReadiness models only the transports implemented by this kernel. Pipes
 // have an unbounded buffer, hence an open writer is always writable. A socket
-// has no peer/transport: it cannot claim data, EOF, or writable transport space.
+// has no peer/transport: it cannot claim data, EOF, or writable transport
+// space. A socket whose connect failed reports POLLERR, the way a real kernel
+// surfaces a terminal connection error to a polling caller.
 func (c *Context) pollReadiness(fd int32, events uint16) uint16 {
 	if fd < 0 {
 		return 0
@@ -56,6 +59,9 @@ func (c *Context) pollReadiness(fd int32, events uint16) uint16 {
 		return pollNval
 	}
 	if f.socket != nil {
+		if f.socket.conn == connFailed {
+			return pollErr
+		}
 		return 0
 	}
 	if f.pipe != nil {

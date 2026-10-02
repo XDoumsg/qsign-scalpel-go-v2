@@ -291,13 +291,23 @@ func sysConnect(c *Context, a [6]uint64) int64 {
 	if f == nil {
 		return -EBADF
 	}
+	if f.socket == nil {
+		return -ENOTSOCK
+	}
 	family, path := sockaddr(c, a[1], a[2])
-	// AF_UNIX (1). 9.3.70 libfekit polls a local socket during sign; failing
-	// the connect leaves that thread retrying until the session task times out.
+	// AF_UNIX (1). libfekit connects a local socket while signing. No listener
+	// exists for it here, so report the error a real kernel would: the connect
+	// fails, the descriptor keeps that error, and poll() reports it immediately
+	// instead of leaving the caller to wait out its timeout. Reporting success
+	// for a socket that can never become ready makes the caller retry forever.
 	if family == 1 {
 		f.path = path
-		return 0
+		f.socket.conn = connFailed
+		f.socket.connErrno = ENOENT
+		return -ENOENT
 	}
+	f.socket.conn = connFailed
+	f.socket.connErrno = EPERM
 	return -EPERM
 }
 
@@ -325,6 +335,14 @@ func sysSendto(c *Context, a [6]uint64) int64 {
 	if f == nil {
 		return -EBADF
 	}
+	if f.socket == nil {
+		return -ENOTSOCK
+	}
+	// A socket whose connect failed has no transport to carry the bytes. Real
+	// kernels report the connection error instead of a successful short write.
+	if f.socket.conn == connFailed {
+		return -int64(f.socket.connErrno)
+	}
 	// Report the bytes as sent. The local socket has no peer; a short write
 	// would just make libfekit retry the same property probe.
 	return int64(a[2])
@@ -337,6 +355,9 @@ func sysRecvfrom(c *Context, a [6]uint64) int64 {
 	}
 	if f.socket == nil {
 		return -ENOTSOCK
+	}
+	if f.socket.conn == connFailed {
+		return -int64(f.socket.connErrno)
 	}
 	// No peer/transport exists. Lack of incoming data is not peer EOF.
 	// Blocking socket receive still requires scheduler/transport support.

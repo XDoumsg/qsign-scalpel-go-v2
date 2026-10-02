@@ -62,7 +62,9 @@ func TestSysSetsockoptStoresSupportedBooleanOptions(t *testing.T) {
 	if err := b.MemWrite(0x4100, []byte{1, 0, '/', 'x', 0}); err != nil {
 		t.Fatal(err)
 	}
-	if got := sysConnect(c, [6]uint64{uint64(fd), 0x4100, 5}); got != 0 || f.path != "/x" {
+	// An AF_UNIX connect with no listener fails, but the requested path is still
+	// recorded so the descriptor keeps its identity.
+	if got := sysConnect(c, [6]uint64{uint64(fd), 0x4100, 5}); got != -ENOENT || f.path != "/x" {
 		t.Fatalf("connect=%d path=%q", got, f.path)
 	}
 	if got := sysSetsockopt(c, [6]uint64{uint64(fd), solSocket, soReuseaddr, 0x4000, 4}); got != 0 || !f.socket.reuseaddr {
