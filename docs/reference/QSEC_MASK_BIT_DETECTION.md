@@ -363,3 +363,61 @@ vm,
 "/data/app/~~vbcRLwPxS0GyVfqT-nCYrQ==/${envData.packageName}-xJKJPVp9lorkCgR_w5zhyA==/lib/arm64"
 )
 }
+
+## 第 8 组第 6、7 位：已定位的两个成因（实测）
+
+`9762a4b` 相对父提交 `5633f28` 把 9.1.55 第 8 组从 `ff` 变成 `f9`
+（第 6 位 global 61、第 7 位 global 62 被清零）。用「文件对半还原 + 实测
+`data.bit`」的方法定位到**两处互相独立的成因**，各自清一位：
+
+| 组号 | 组内位 | global bit | 正常 | 异常 | 来源 |
+| --- | --- | --- | --- | --- | --- |
+| 第 8 组 | 第 6 位 | 61 | 1 | 0 | 新增属性键 `ro.build.version.sdk`（旧版无此键） |
+| 第 8 组 | 第 7 位 | 62 | 1 | 0 | `/proc/self/maps` 由固定 fixture 改为 live 实际映射 |
+
+实测（dynarmic，`uin=10001`，请求 9.1.55）：
+
+| 配置 | 第 8 组 | 完整 `data.bit` |
+| --- | --- | --- |
+| `5633f28`（基线） | `ff` | `011d0000000000ff000f02000000` |
+| `9762a4b` 默认 | `f9` | `011d0000000000f9000f02000000` |
+| `9762a4b` + `QSIGN_LIVE_MAPS=0` | `fb` | `011d0000000000fb000f02000000` |
+| `9762a4b` 删除 `ro.build.version.sdk` 键 | `fd` | `011d0000000000fd000f02000000` |
+| 两处同时还原 | `ff` | `011d0000000000ff000f02000000` |
+
+### 成因 1：`ro.build.version.sdk`（第 6 位）
+
+`gonidbg/profile/compatibility.go` 的 `AndroidProperties()` 新增了键
+
+```go
+"ro.build.version.sdk": strconv.Itoa(int(BuildSDKInt)),   // "26"
+```
+
+旧版 `qsign/internal/profile/runtime_controls.go` 的属性表共 40 键，
+**完全没有 `ro.build.version.sdk`**。guest 读不到该键，对应检测位由 1 变 0。
+删除这一键（其余属性不动）即让第 6 位恢复为 1。
+
+### 成因 2：`/proc/self/maps` 改为 live 映射（第 7 位）
+
+`qsign/internal/runtime/qsec_methods.go` 中 `/proc/self/maps` 分支：
+
+```go
+case "/proc/self/maps":
+    if os.Getenv("QSIGN_LIVE_MAPS") != "0" {
+        return resolve(nil, false, nil)   // 走 live 实际映射
+    }
+    if data, ok := mapsFixture(opts); ok { ... }   // 旧行为：固定 fixture
+```
+
+`5633f28` **始终**返回内嵌 fixture（9984 字节，含 dalvik/apex 完整布局）；
+`9762a4b` 默认返回 live 映射（如 1619/3035 字节的精简列表）。
+实测两条路径读完 `maps` 的字节数：`5633f28` 633328 字节 / 160 次，
+`9762a4b` 9932 字节 / 8 次。设 `QSIGN_LIVE_MAPS=0` 回到 fixture 即恢复第 7 位。
+
+### 排除记录
+
+以下改动经单变量实测**不影响**第 8 组，可排除：`enable_cycle_counting`、
+JNI 槽位 226/227、新增的 13 个 syscall 注册（含 `clock_getres`、`setsockopt`、
+`times`）、JIT 页表 `access_table`、`RuntimeUID` 固定值、`UrandomFallback`、
+`http.agent` / `os.version`、`/proc/self/status` 的 PPid/Uid/Gid、
+VFS 的 `Uid`、目录枚举来源（`/proc` 多出的 `stat` 项、cpu 目录条目数）。
