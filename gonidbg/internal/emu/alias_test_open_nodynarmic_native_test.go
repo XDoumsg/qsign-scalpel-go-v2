@@ -1,4 +1,4 @@
-//go:build cgo && !dynarmic
+//go:build cgo && (unicorn || hypervisor) && !dynarmic
 
 package emu
 

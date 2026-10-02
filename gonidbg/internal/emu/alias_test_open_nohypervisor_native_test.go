@@ -1,4 +1,4 @@
-//go:build cgo && !(hypervisor && darwin && arm64)
+//go:build cgo && (unicorn || dynarmic) && !(hypervisor && darwin && arm64)
 
 package emu
 
