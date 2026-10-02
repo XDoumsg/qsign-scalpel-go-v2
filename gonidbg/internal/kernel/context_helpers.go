@@ -92,6 +92,11 @@ func readTrace() *os.File {
 	return readTraceFile
 }
 
+// traceReadEnabled reports whether read tracing produced a sink. It resolves the
+// lazily created trace file once, so the hot read path can skip building trace
+// arguments entirely instead of formatting them for a nil writer.
+func traceReadEnabled() bool { return readTrace() != nil }
+
 func (c *Context) traceRead(fh *openFile, fd uint64, buf uint64, requested uint64, before int64, ret int64) {
 	out := readTrace()
 	if out == nil || fh == nil {
@@ -645,11 +650,18 @@ func (c *Context) fileData(f *openFile) []byte {
 	return f.data
 }
 
+// sysRead is on the hottest guest path: a guest that streams a large library
+// issues thousands of small reads, so the ordering below matters. The common
+// case is a regular snapshot file read into a writable guest buffer, and it is
+// checked before the rarer transports. The trace hook is skipped entirely unless
+// tracing was actually enabled, because it would otherwise format arguments for
+// every read in the process.
 func sysRead(c *Context, a [6]uint64) int64 {
 	f := c.fdTable()[int32(a[0])]
 	if f == nil {
 		return -EBADF
 	}
+	tracing := traceReadEnabled()
 	if f.dir {
 		return -21 // EISDIR
 	}
@@ -660,14 +672,16 @@ func sysRead(c *Context, a [6]uint64) int64 {
 		return -EAGAIN // no modeled peer; absence of data is not EOF
 	}
 	before := f.pos
-	if n, ok := readRandomDevice(c, f, a[1], a[2]); ok {
-		return n
-	}
-	if f.pipe != nil {
-		return c.readPipe(f, a[1], a[2], before)
-	}
-	if f.chardev {
-		c.traceRead(f, a[0], a[1], a[2], before, 0)
+	if f.chardev || f.pipe != nil {
+		if n, ok := readRandomDevice(c, f, a[1], a[2]); ok {
+			return n
+		}
+		if f.pipe != nil {
+			return c.readPipe(f, a[1], a[2], before)
+		}
+		if tracing {
+			c.traceRead(f, a[0], a[1], a[2], before, 0)
+		}
 		return 0
 	}
 	data := c.fileData(f)
@@ -675,12 +689,14 @@ func sysRead(c *Context, a [6]uint64) int64 {
 		return -EINVAL
 	}
 	n := int64(len(data)) - f.pos
-	if a[2] < uint64(max(n, 0)) {
-		n = int64(a[2])
-	}
 	if n <= 0 {
-		c.traceRead(f, a[0], a[1], a[2], before, 0)
+		if tracing {
+			c.traceRead(f, a[0], a[1], a[2], before, 0)
+		}
 		return 0
+	}
+	if a[2] < uint64(n) {
+		n = int64(a[2])
 	}
 	if !mappedRange(c, a[1], uint64(n), emu.ProtWrite) {
 		return -EFAULT
@@ -689,7 +705,9 @@ func sysRead(c *Context, a [6]uint64) int64 {
 		return -EFAULT
 	}
 	f.pos += n
-	c.traceRead(f, a[0], a[1], a[2], before, n)
+	if tracing {
+		c.traceRead(f, a[0], a[1], a[2], before, n)
+	}
 	return n
 }
 

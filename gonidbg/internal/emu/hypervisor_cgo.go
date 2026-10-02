@@ -566,11 +566,22 @@ func (b *hypervisorBackend) MemWrite(addr uint64, data []byte) error {
 
 // mapOnDemand maps the 4 KiB pages covering addr..addr+size as read/write, for
 // writes that land outside anything the loader mapped.
+//
+// The overwhelmingly common case is a write into memory that is already mapped:
+// a guest streaming a large file issues thousands of small writes into one
+// resident buffer. Probing each 4 KiB sub-page one at a time (each probe taking
+// the page map's mutex and doing a map lookup) makes that case pay the growth
+// path's cost every time. The whole-range probe below answers it with a single
+// lock acquisition per host page and no allocation, so only a write that really
+// does reach unmapped memory enters the slow path.
 func (b *hypervisorBackend) mapOnDemand(addr uint64, size uint64) error {
 	const sub = 1 << hvSubPageShift
 	lo := addr &^ (sub - 1)
 	hi := (addr + size + sub - 1) &^ (sub - 1)
 	if hi <= lo {
+		return nil
+	}
+	if b.pages.mapped(lo, hi-lo) {
 		return nil
 	}
 	for va := lo; va < hi; va += sub {

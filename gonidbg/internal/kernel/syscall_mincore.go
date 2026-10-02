@@ -4,6 +4,12 @@ import "github.com/sisi0318/gonidbg/internal/emu"
 
 // mappedRange checks bookkeeping, not backend reads: some engines accept
 // unmapped host reads/writes. A zero protection requirement allows PROT_NONE.
+//
+// A guest that streams a large file calls this once per small chunk, always
+// against the same resident buffer, so the common case is a range lying wholly
+// inside one region. That case is answered by a single lookup and returned
+// before entering the walk, so only a range that genuinely spans a region
+// boundary pays for the loop.
 func mappedRange(c *Context, addr, size uint64, prot int) bool {
 	if size == 0 {
 		return true
@@ -12,6 +18,14 @@ func mappedRange(c *Context, addr, size uint64, prot int) bool {
 		return false
 	}
 	end := addr + size
+	r, ok := c.Mem.Find(addr)
+	if !ok || r.End() <= addr || r.Prot&prot != prot {
+		return false
+	}
+	if r.End() >= end {
+		return true
+	}
+	addr = r.End()
 	for addr < end {
 		r, ok := c.Mem.Find(addr)
 		if !ok || r.End() <= addr || r.Prot&prot != prot {

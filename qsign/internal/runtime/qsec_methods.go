@@ -17,6 +17,7 @@ import (
 	"qsign/internal/profile"
 	"qsign/internal/qq"
 	"strings"
+	"sync"
 )
 
 //go:embed testdata/maps.txt
@@ -317,7 +318,7 @@ func realFileMapping(opts FileResolverOptions, guest string) ([]byte, bool, erro
 		return readRequiredGuestFile(commonFiles, "dummy.apk", guest)
 	}
 	if guest == profile.NativeLibraryDir(opts.Env.PackageName())+"/libfekit.so" {
-		data, err := os.ReadFile(coreLibraryFilePath(opts, kRoot, "libfekit.so"))
+		data, err := readFixtureFile(coreLibraryFilePath(opts, kRoot, "libfekit.so"))
 		return data, true, err
 	}
 	if guest == "/data/misc/zoneinfo/current/tzdata" || guest == "/system/usr/share/zoneinfo/tzdata" {
@@ -328,7 +329,7 @@ func realFileMapping(opts FileResolverOptions, guest string) ([]byte, bool, erro
 	}
 	switch guest {
 	case profile.NativeLibraryDir(opts.Env.PackageName()) + "/libwtecdh.so":
-		data, err := os.ReadFile(coreLibraryFilePath(opts, kRoot, "libwtecdh.so"))
+		data, err := readFixtureFile(coreLibraryFilePath(opts, kRoot, "libwtecdh.so"))
 		if err == nil {
 			return data, true, nil
 		}
@@ -351,6 +352,59 @@ func commonFilesPath(opts FileResolverOptions, kRoot string) string {
 	return filepath.Join(kRoot, "qsign", "library", "common")
 }
 
+// fixtureFileCache memoizes the bundled guest-fixture files that the resolver
+// hands to the emulator.
+//
+// These are large and immutable for the lifetime of the process: libfekit.so is
+// ~12 MB and the guest reads it in 4 KB chunks. The resolver is consulted on
+// every path lookup the guest performs, so re-reading the file each time costs a
+// full disk read plus a fresh allocation for content that cannot have changed.
+// A guest that stats and opens the same library repeatedly would otherwise pay
+// that cost once per lookup.
+//
+// The key includes size and modification time, so a file that is replaced while
+// the process runs is re-read rather than served stale.
+type fixtureFileCacheEntry struct {
+	data    []byte
+	size    int64
+	modTime int64
+}
+
+var (
+	fixtureFileCacheMu sync.Mutex
+	fixtureFileCache   = map[string]fixtureFileCacheEntry{}
+)
+
+// readFixtureFile returns the contents of a bundled fixture file, reusing a
+// previously read copy when the file on disk has not changed.
+//
+// The returned slice is shared: callers must treat it as read-only. The emulator
+// copies what it hands to the guest, so sharing the backing array is safe.
+func readFixtureFile(host string) ([]byte, error) {
+	info, err := os.Stat(host)
+	if err != nil {
+		return nil, err
+	}
+	size, modTime := info.Size(), info.ModTime().UnixNano()
+
+	fixtureFileCacheMu.Lock()
+	if entry, ok := fixtureFileCache[host]; ok && entry.size == size && entry.modTime == modTime {
+		fixtureFileCacheMu.Unlock()
+		return entry.data, nil
+	}
+	fixtureFileCacheMu.Unlock()
+
+	data, err := os.ReadFile(host)
+	if err != nil {
+		return nil, err
+	}
+
+	fixtureFileCacheMu.Lock()
+	fixtureFileCache[host] = fixtureFileCacheEntry{data: data, size: size, modTime: modTime}
+	fixtureFileCacheMu.Unlock()
+	return data, nil
+}
+
 func coreLibraryFilePath(opts FileResolverOptions, kRoot string, name string) string {
 	protocolPath := opts.Protocol.Path
 	if protocolPath == "" {
@@ -361,7 +415,7 @@ func coreLibraryFilePath(opts FileResolverOptions, kRoot string, name string) st
 
 func readRequiredGuestFile(dir string, name string, guest string) ([]byte, bool, error) {
 	host := filepath.Join(dir, name)
-	data, err := os.ReadFile(host)
+	data, err := readFixtureFile(host)
 	if err == nil {
 		return data, true, nil
 	}
@@ -371,7 +425,7 @@ func readRequiredGuestFile(dir string, name string, guest string) ([]byte, bool,
 
 func readGuestFile(dir string, name string, guest string) ([]byte, bool, error) {
 	host := filepath.Join(dir, name)
-	data, err := os.ReadFile(host)
+	data, err := readFixtureFile(host)
 	if err == nil {
 		return data, true, nil
 	}
