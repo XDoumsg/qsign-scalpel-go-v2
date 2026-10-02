@@ -664,15 +664,26 @@ int dyn_mem_alias(dyn_engine *h, uint64_t addr, void *host, uint64_t size, uint3
 	e->mem.protect(addr, size, prot);
 	return DYN_OK;
 }
+
+// invalidate_range drops compiled blocks overlapping [addr, addr+size).
+//
+// InvalidateCacheRange builds a closed interval ending at start+length-1, so a
+// zero length would underflow to a range covering everything; guard it here
+// rather than clearing the whole cache for a no-op request.
+static void invalidate_range(A64::Jit *jit, uint64_t addr, uint64_t size) {
+	if (size != 0) jit->InvalidateCacheRange(addr, size);
+}
+
 int dyn_mem_unmap(dyn_engine *h, uint64_t addr, uint64_t size) {
 	auto e = reinterpret_cast<Engine *>(h);
 	clear_exclusive(e);
 	e->mem.unmap(addr, size);
-	e->jit->ClearCache();
+	invalidate_range(e->jit, addr, size); // range, not whole cache
 	return DYN_OK;
 }
 int dyn_mem_protect(dyn_engine *h, uint64_t addr, uint64_t size, uint32_t prot) {
- auto e=reinterpret_cast<Engine *>(h); clear_exclusive(e); e->mem.protect(addr,size,prot); e->jit->ClearCache();
+ auto e=reinterpret_cast<Engine *>(h); clear_exclusive(e); e->mem.protect(addr,size,prot);
+ invalidate_range(e->jit, addr, size); // range, not whole cache
  return DYN_OK;
 }
 int dyn_mem_write(dyn_engine *h, uint64_t addr, const void *p, uint64_t n) {
@@ -787,6 +798,15 @@ int dyn_emu_stop(dyn_engine *h) {
 void dyn_flush_cache(dyn_engine *h) {
 	Engine *e = reinterpret_cast<Engine *>(h);
 	if (e && e->jit) e->jit->ClearCache(); // drop compiled blocks after a patch
+}
+
+// dyn_flush_cache_range drops only the compiled blocks overlapping
+// [addr, addr+size). Callers that rewrote a known range use this instead of
+// dyn_flush_cache, which drops every block and forces the whole image to be
+// re-translated.
+void dyn_flush_cache_range(dyn_engine *h, uint64_t addr, uint64_t size) {
+	Engine *e = reinterpret_cast<Engine *>(h);
+	if (e && e->jit) invalidate_range(e->jit, addr, size);
 }
 
 void dyn_set_intr_cb(dyn_engine *h, uint64_t cbid) { reinterpret_cast<Engine *>(h)->intr_cbid = cbid; }

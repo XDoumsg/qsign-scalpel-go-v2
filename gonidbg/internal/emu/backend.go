@@ -114,6 +114,18 @@ type Backend interface {
 	Close() error
 }
 
+// RangeCacheFlusher is an optional Backend capability: invalidating only the
+// translated blocks that overlap a rewritten address range, instead of every
+// block.
+//
+// A full flush makes the engine re-translate the entire image on the next run,
+// which can cost far more than the write that prompted it. Callers that know
+// exactly which bytes changed should prefer this. Backends that cannot scope
+// invalidation simply do not implement it, and callers fall back to FlushCache.
+type RangeCacheFlusher interface {
+	FlushCacheRange(addr, size uint64) error
+}
+
 // HookHandle lets a hook be removed.
 type HookHandle interface{ Remove() error }
 

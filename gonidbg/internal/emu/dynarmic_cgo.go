@@ -330,6 +330,13 @@ func (b *dynarmicBackend) FlushCache() error {
 	return nil
 }
 
+// FlushCacheRange drops compiled blocks overlapping [addr, addr+size) only,
+// instead of every block. Used when a rewrite covers a known range.
+func (b *dynarmicBackend) FlushCacheRange(addr, size uint64) error {
+	C.dyn_flush_cache_range(b.e, C.uint64_t(addr), C.uint64_t(size))
+	return nil
+}
+
 func (b *dynarmicBackend) Close() error {
 	for _, id := range b.cbs {
 		dynUnregister(id)
