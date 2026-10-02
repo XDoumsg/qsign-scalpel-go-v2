@@ -10,8 +10,11 @@ func TestRuntimeVFSDefaults(t *testing.T) {
 		t.Fatalf("BuildSDKInt = %d", BuildSDKInt)
 	}
 	props := AndroidProperties()
-	if props["ro.build.version.release"] != ReportAndroidOS || props["ro.build.version.sdk"] != "26" {
+	if props["ro.build.version.release"] != ReportAndroidOS {
 		t.Fatalf("Android version properties = %#v", props)
+	}
+	if _, ok := props["ro.build.version.sdk"]; ok {
+		t.Fatalf("ro.build.version.sdk must stay unpublished: %#v", props)
 	}
 	if props["ro.product.brand"] != ReportBrand || props["ro.product.model"] != ReportModel {
 		t.Fatalf("Android identity properties = %#v", props)

@@ -157,21 +157,23 @@ func TestParseMapsFixture(t *testing.T) {
 	}
 }
 
-func TestFileResolverLiveMapsFallsThrough(t *testing.T) {
-	for _, setting := range []string{"", "1", "unexpected"} {
+func TestFileResolverMapsAlwaysServesFixture(t *testing.T) {
+	for _, setting := range []string{"", "1", "0", "unexpected"} {
 		t.Run("setting="+setting, func(t *testing.T) {
 			t.Setenv("QSIGN_LIVE_MAPS", setting)
 			resolver := FileResolver(FileResolverOptions{Env: envDataForTest(), RepoRoot: t.TempDir()}, nil)
 			data, ok, err := resolver("/proc/self/maps")
-			if err != nil || ok || data != nil {
-				t.Fatalf("live maps must fall through: %v %v %v", data, ok, err)
+			if err != nil || !ok {
+				t.Fatalf("maps must resolve from the fixture: ok=%v err=%v", ok, err)
+			}
+			if !strings.Contains(string(data), "/data/app/") {
+				t.Fatalf("maps fixture did not look populated: len=%d", len(data))
 			}
 		})
 	}
 }
 
 func TestFileResolverMapsFixtureUsesEmbeddedData(t *testing.T) {
-	t.Setenv("QSIGN_LIVE_MAPS", "0")
 	resolver := FileResolver(FileResolverOptions{Env: envDataForTest(), RepoRoot: t.TempDir()}, nil)
 	data, ok, err := resolver("/proc/self/maps")
 	if err != nil || !ok {

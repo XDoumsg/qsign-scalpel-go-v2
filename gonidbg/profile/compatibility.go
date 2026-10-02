@@ -6,7 +6,6 @@
 package profile
 
 import (
-	"strconv"
 	"strings"
 )
 
@@ -51,7 +50,6 @@ func AndroidProperties() map[string]string {
 		"ro.product.cpu.abilist":          "arm64-v8a,armeabi-v7a,armeabi",
 		"ro.build.version.incremental":    "V14.0.18.0.CNMLGB",
 		"ro.build.version.release":        ReportAndroidOS,
-		"ro.build.version.sdk":            strconv.Itoa(int(BuildSDKInt)),
 		"ro.build.version.base_os":        "",
 		"ro.boot.container":               "",
 		"ro.vendor.build.fingerprint":     "",

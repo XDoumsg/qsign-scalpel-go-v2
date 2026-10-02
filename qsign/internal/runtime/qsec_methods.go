@@ -221,11 +221,6 @@ func FileResolver(opts FileResolverOptions, randomTracker func(RandomRead)) func
 		case "/proc/self/status":
 			return resolve(profile.RuntimeProcStatus(0), true, nil)
 		case "/proc/self/maps":
-			// Live mappings are authoritative by default. Keep the legacy fixture
-			// only as an explicit diagnostic compatibility option.
-			if os.Getenv("QSIGN_LIVE_MAPS") != "0" {
-				return resolve(nil, false, nil)
-			}
 			if data, ok := mapsFixture(opts); ok {
 				return resolve(data, true, nil)
 			}
