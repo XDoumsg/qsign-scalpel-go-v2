@@ -137,7 +137,7 @@ func TestPrctlBackendFaultsAndInvalidOption(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
-	for _, option := range []uint64{0, 0xdeadbeef, ^uint64(0), 0x53564d41} {
+	for _, option := range []uint64{0, 0xdeadbeef, ^uint64(0)} {
 		if got := s.handle(c, [6]uint64{option, 0x1000}); got != -EINVAL {
 			t.Fatalf("option %#x: %d", option, got)
 		}
@@ -145,5 +145,36 @@ func TestPrctlBackendFaultsAndInvalidOption(t *testing.T) {
 	c.B = b
 	if got := s.handle(c, [6]uint64{1<<32 | prGetName, 0x1000}); got != 0 {
 		t.Fatalf("int option truncation: %d", got)
+	}
+}
+
+// PR_SET_VMA is how Android names anonymous mappings. The names are diagnostic,
+// but the call must still answer like the kernel so a caller that branches on
+// the result behaves the same way it would on a device.
+func TestPrctlSetVMAAnonName(t *testing.T) {
+	c, b := prctlTestContext(t)
+	var s prctlState
+	writeCString(t, b, 0x1000, "[anon:libc_malloc]")
+
+	// The shape bionic actually emits: name a live mapping, name reset (NULL),
+	// and a zero-length range.
+	cases := []struct {
+		name string
+		args [6]uint64
+		want int64
+	}{
+		{"name a mapped range", [6]uint64{prSetVMA, prSetVMAAnonName, 0x1000, 0x1000, 0x1000}, 0},
+		{"name reset with NULL", [6]uint64{prSetVMA, prSetVMAAnonName, 0x1000, 0x1000, 0}, 0},
+		{"zero length names nothing", [6]uint64{prSetVMA, prSetVMAAnonName, 0x1000, 0, 0x1000}, 0},
+		{"unmapped range", [6]uint64{prSetVMA, prSetVMAAnonName, 0x90000, 0x1000, 0x1000}, -EINVAL},
+		{"unknown attribute", [6]uint64{prSetVMA, 99, 0x1000, 0x1000, 0x1000}, -EINVAL},
+		{"unreadable name pointer", [6]uint64{prSetVMA, prSetVMAAnonName, 0x1000, 0x1000, 0x90000}, -EFAULT},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := s.handle(c, tc.args); got != tc.want {
+				t.Fatalf("got %d, want %d", got, tc.want)
+			}
+		})
 	}
 }

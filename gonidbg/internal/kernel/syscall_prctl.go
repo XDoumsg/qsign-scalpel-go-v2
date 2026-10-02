@@ -5,6 +5,14 @@ import "github.com/sisi0318/gonidbg/internal/emu"
 const (
 	prSetName = 15
 	prGetName = 16
+
+	// prSetVMA is Linux PR_SET_VMA ("AVMS": 0x53564d41 read as little-endian
+	// bytes). It sets an attribute on a range of virtual memory areas, and is
+	// how Android's libc attaches a human-readable name to an anonymous
+	// mapping (bionic's anon_vma_naming.h calls it right after mmap).
+	prSetVMA = 0x53564d41
+	// prSetVMAAnonName is the only attribute PR_SET_VMA accepts.
+	prSetVMAAnonName = 0
 )
 
 // prctlState belongs to one Context, never to a package-global PID map.
@@ -17,6 +25,31 @@ const (
 type prctlState struct {
 	initialName [16]byte
 	names       map[int64][16]byte
+}
+
+// setVMA implements PR_SET_VMA. The only attribute Linux accepts is
+// PR_SET_VMA_ANON_NAME, which attaches a debug name to an anonymous mapping.
+//
+// Names are diagnostic only: nothing in the kernel's behaviour depends on them,
+// so there is no state to keep. The arguments still have to be validated the
+// way the kernel does, so a caller that branches on the result sees the same
+// answer it would on a device.
+func (s *prctlState) setVMA(c *Context, a [6]uint64) int64 {
+	// prctl's option and attr arguments are ints; addr and size are unsigned
+	// long. A caller passing a truncated/garbage attr must not be accepted.
+	if int32(a[1]) != prSetVMAAnonName {
+		return -EINVAL
+	}
+	// The range must be mapped, mirroring the kernel's check that the VMAs
+	// named actually exist. A zero size names nothing and is accepted.
+	if a[3] != 0 && !mappedRange(c, a[2], a[3], 0) {
+		return -EINVAL
+	}
+	// A NULL name resets the attribute; a non-NULL one must be readable.
+	if a[4] != 0 && !mappedRange(c, a[4], 1, emu.ProtRead) {
+		return -EFAULT
+	}
+	return 0
 }
 
 func (s *prctlState) handle(c *Context, a [6]uint64) int64 {
@@ -59,9 +92,11 @@ func (s *prctlState) handle(c *Context, a [6]uint64) int64 {
 			return -EFAULT
 		}
 		return 0
+	case prSetVMA:
+		return s.setVMA(c, a)
 	default:
-		// Unsupported options, including SET_VMA, must not claim success for
-		// state changes we do not implement.
+		// Unsupported options must not claim success for state changes we do
+		// not implement.
 		return -EINVAL
 	}
 }
