@@ -1,6 +1,6 @@
 [submodule "third_party/src/dynarmic"]
 	path = third_party/src/dynarmic
-	url = https://github.com/zhkl0228/yuzu-dynarmic.git
+	url = git@codeup.aliyun.com:610616162c3a5c9e56f952ad/Tools/dynarmic.git
 	ignore = untracked
 [submodule "third_party/src/unicorn"]
 	path = third_party/src/unicorn
