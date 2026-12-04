@@ -55,6 +55,9 @@ func Start(opts Options) (*Instance, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
+	// 纯算 signer 与 Android 会话并存：先按配置建好 Linux profile 的 signer，
+	// 配置非法（backend/version/init_field3 不匹配）在这里就失败，
+	// 而不是等到第一个 /sign 请求才暴露。
 	linuxSigners, err := signbackend.BuildLinuxQQSigners(cfg.Protocols)
 	if err != nil {
 		return nil, fmt.Errorf("configure Linux QQ signer: %w", err)
@@ -75,6 +78,7 @@ func Start(opts Options) (*Instance, error) {
 		return nil, fmt.Errorf("create manager: %w", err)
 	}
 
+	// 命中纯算 profile 的版本直接走 signer，其余版本回落到 manager（Android FEKit + 模拟器）。
 	apiServer := api.New(signbackend.ConfiguredSessionFetcher(manager, linuxSigners))
 	apiServer.Sessions = manager
 	apiServer.Config = cfg

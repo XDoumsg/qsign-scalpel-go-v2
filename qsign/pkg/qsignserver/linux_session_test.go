@@ -19,6 +19,8 @@ import (
 	"qsign/internal/signbackend"
 )
 
+// TestBuildLinuxQQSignersPinsBackendToAnalyzedVersion 验证 backend 与版本绑定：
+// 版本号不对、backend 名字不对、init_field3 不是合法十六进制，都必须构造失败。
 func TestBuildLinuxQQSignersPinsBackendToAnalyzedVersion(t *testing.T) {
 	signers, err := signbackend.BuildLinuxQQSigners([]config.Protocol{{
 		Version: linuxqq319.Version,
@@ -42,6 +44,8 @@ func TestBuildLinuxQQSignersPinsBackendToAnalyzedVersion(t *testing.T) {
 	}
 }
 
+// TestLinuxQQProfileAppliesConfiguredInitField3 验证配置里的 init_field3 会
+// 真正进入签名链路：序列化后的 extra 必须是 0x12 + 长度 + 原文。
 func TestLinuxQQProfileAppliesConfiguredInitField3(t *testing.T) {
 	signers, err := signbackend.BuildLinuxQQSigners([]config.Protocol{{
 		Version:       linuxqq319.Version,
@@ -66,6 +70,8 @@ func TestLinuxQQProfileAppliesConfiguredInitField3(t *testing.T) {
 	}
 }
 
+// TestServiceRoutesLinuxProfileToPureGoSigner 验证服务层按版本分流：
+// 配置里声明纯算 profile 后，/sign 命中纯算 signer 而不是 Android 会话。
 func TestServiceRoutesLinuxProfileToPureGoSigner(t *testing.T) {
 	const version = "linux-qq-3.2.19-39038"
 	configData := `{
@@ -120,6 +126,8 @@ func TestServiceRoutesLinuxProfileToPureGoSigner(t *testing.T) {
 	}
 }
 
+// TestLinuxQQSessionOnlySupportsSign 验证纯算会话的能力边界：
+// 只有 /sign 可用，GetEst 等 Android 能力必须返回 sign-only 错误。
 func TestLinuxQQSessionOnlySupportsSign(t *testing.T) {
 	signer, err := linuxqq319.NewSigner(linuxqq319.Options{Clock: func() time.Time { return time.Unix(1_700_000_000, 0) }})
 	if err != nil {

@@ -17,6 +17,9 @@ import (
 //go:embed testdata/native_fixtures.json
 var nativeFixturesJSON []byte
 
+// nativeFixture 是 native wrapper 在固定输入下的逐阶段输出。
+// 字段覆盖整条链路，只要纯算在任何一步偏一位，对应字段就会不匹配，
+// 因此它同时充当"实现说明"和"回归基线"。
 type nativeFixture struct {
 	Name                string `json:"name"`
 	Seconds             int64  `json:"seconds"`
@@ -40,6 +43,8 @@ type nativeFixture struct {
 	NativeSignHex       string `json:"native_sign_hex"`
 }
 
+// readNativeFixtures 解析内嵌样本，并断言样本数量。
+// 数量断言能发现 fixture 文件被误裁剪或合并的情况。
 func readNativeFixtures(t *testing.T) []nativeFixture {
 	t.Helper()
 	var fixtures []nativeFixture
@@ -68,6 +73,9 @@ func requireHexEqual(t *testing.T, name, field string, got []byte, want string) 
 	}
 }
 
+// TestNativeFixturesMatchEveryRecoveredStage 是纯算正确性的主判据：
+// 逐样本、逐阶段比对 native 输出。失败时错误信息会指出是哪个样本的哪个字段，
+// 便于直接定位到对应阶段函数。
 func TestNativeFixturesMatchEveryRecoveredStage(t *testing.T) {
 	for _, fixture := range readNativeFixtures(t) {
 		t.Run(fixture.Name, func(t *testing.T) {
@@ -114,6 +122,8 @@ func TestNativeFixturesMatchEveryRecoveredStage(t *testing.T) {
 	}
 }
 
+// TestSignUsesConfiguredClockAndReturnsNativeFields 验证 Sign 入口：
+// 注入固定时钟后必须复现 native sign，extra 与样本一致，且该 profile 不产出 token。
 func TestSignUsesConfiguredClockAndReturnsNativeFields(t *testing.T) {
 	fixture := readNativeFixtures(t)[0]
 	at := time.Unix(fixture.Seconds, fixture.Nanoseconds)
@@ -136,6 +146,8 @@ func TestSignUsesConfiguredClockAndReturnsNativeFields(t *testing.T) {
 	}
 }
 
+// TestSignerRejectsInvalidInitField3 覆盖 init_field3 的边界：
+// 含 NUL、超过 252 字节必须拒绝；正好 252 字节必须接受。
 func TestSignerRejectsInvalidInitField3(t *testing.T) {
 	for name, value := range map[string][]byte{
 		"nul":      {'a', 0, 'b'},
@@ -152,6 +164,8 @@ func TestSignerRejectsInvalidInitField3(t *testing.T) {
 	}
 }
 
+// TestDeriveAtRejectsInvalidCommand 验证命令字校验：
+// 空串与内含 NUL 的串都会在 native 侧被截断，纯算侧必须提前拒绝。
 func TestDeriveAtRejectsInvalidCommand(t *testing.T) {
 	signer, err := NewSigner(Options{})
 	if err != nil {
@@ -164,6 +178,7 @@ func TestDeriveAtRejectsInvalidCommand(t *testing.T) {
 	}
 }
 
+// TestSignHonorsCanceledContext 验证已取消的 ctx 不会返回签名结果。
 func TestSignHonorsCanceledContext(t *testing.T) {
 	signer, err := NewSigner(Options{})
 	if err != nil {
@@ -177,6 +192,7 @@ func TestSignHonorsCanceledContext(t *testing.T) {
 	}
 }
 
+// ExampleNewSigner 展示最小调用方式：固定命令字与 buffer，输出长度恒为 32。
 func ExampleNewSigner() {
 	signer, err := NewSigner(Options{})
 	if err != nil {

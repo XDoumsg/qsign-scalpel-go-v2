@@ -11,6 +11,10 @@ import (
 	"time"
 )
 
+// TestQsignServerCommandPathRoutesLinuxProfile 是纯算的端到端验收：
+// 起一个只声明 Linux profile 的 qsign-server，打 /health 和 /sign，
+// 断言返回 64 位十六进制 sign、空 extra、空 token。
+// 这条用例不依赖任何 Android 会话或引擎样本，纯算链路断了会直接失败。
 func TestQsignServerCommandPathRoutesLinuxProfile(t *testing.T) {
 	const version = "linux-qq-3.2.19-39038"
 	configData := `{
@@ -40,7 +44,9 @@ func TestQsignServerCommandPathRoutesLinuxProfile(t *testing.T) {
 		t.Fatalf("Start qsign-server: %v", err)
 	}
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// 关闭超时给到 20s：并行跑整包测试时链接与 CPU 抢占会把 Stop 拖到 5s 以上，
+		// 超时后会误报成停止失败，掩盖真正要验证的 /sign 路由行为。
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if err := instance.Stop(ctx); err != nil {
 			t.Errorf("Stop qsign-server: %v", err)

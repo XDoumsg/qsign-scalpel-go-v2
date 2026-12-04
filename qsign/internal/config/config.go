@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 )
 
+// BackendLinuxQQ319 是 Linux QQ 纯算 signer 的 backend 标识。
+// 它把协议配置和实现层绑定在一起：配置里写了这个值，就表示该版本走
+// 纯 Go 签名路径，而不是 Android FEKit + 模拟器会话。
 const BackendLinuxQQ319 = "linux_qq_3_2_19"
 
 type Config struct {
@@ -77,8 +80,11 @@ type Protocol struct {
 	PackageName string `json:"package_name"`
 	AppID       int    `json:"appid"`
 	// Backend 为空时使用现有 Android FEKit session；Linux profile 使用纯 Go signer。
+	// 保留为空是旧配置的兼容行为，因此不要给它加默认值。
 	Backend string `json:"backend,omitempty"`
 	// InitField3Hex 是 Linux QQ 原生 extra builder 观察到的初始化字段，十六进制编码。
+	// 它只用于构造 signer：内容会参与签名并出现在 /sign 的 extra 里，
+	// 但不应从版本列表接口回显，避免泄漏调用方注入的初始化参数。
 	InitField3Hex string `json:"init_field3_hex,omitempty"`
 }
 

@@ -82,3 +82,18 @@ go test -C ./qsign -tags "unicorn" ./internal/libserver/ ./pkg/qsignserver/ ./in
   `/init` 等入口的 400 拒绝。这两项属于 API 行为变更，留在接入分支另行评审。
   在只带纯算分支时，对 Linux profile 调用 `/register`、`/init` 会落到
   `session.Manager` 并返回版本不支持，与接入分支的显式 400 语义不同。
+
+## 六、代码导读
+
+| 文件 | 作用 |
+| --- | --- |
+| `profile.go` | 版本绑定常量、VM2 字母表、VM35 的 256 字节替代表与 36 个轮常量，以及常量表解析入口 |
+| `time_rng.go` | `system_clock → 秒内微秒` 换算、glibc TYPE_3 `rand()`、VM2（第一段） |
+| `vm3.go` | VM3（第二段）：RC4 派生 key 前缀 + 手写 ChaCha20 block |
+| `vm35.go` | VM35（第三段）：密钥扩展、主变换、输出重排、两块链式分组 |
+| `signer.go` | 链路编排：8 个阶段按顺序串起来，并在每个阶段校验长度与边界 |
+| `signer_test.go` + `testdata/native_fixtures.json` | 48 组 native 样本逐阶段回归 |
+
+阅读顺序建议：先看 `signer.go` 的 `DeriveAt`（能看清整条链路的阶段划分），
+再按 `time_rng.go` → `vm3.go` → `vm35.go` 逐个看算法实现，
+最后用 `profile.go` 的常量核对字节序与表内容。
