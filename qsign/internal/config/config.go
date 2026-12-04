@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 )
 
+const BackendLinuxQQ319 = "linux_qq_3_2_19"
+
 type Config struct {
 	Server                          ServerConfig   `json:"server"`
 	Key                             string         `json:"key"`
@@ -74,6 +76,10 @@ type Protocol struct {
 	Code        string `json:"code"`
 	PackageName string `json:"package_name"`
 	AppID       int    `json:"appid"`
+	// Backend 为空时使用现有 Android FEKit session；Linux profile 使用纯 Go signer。
+	Backend string `json:"backend,omitempty"`
+	// InitField3Hex 是 Linux QQ 原生 extra builder 观察到的初始化字段，十六进制编码。
+	InitField3Hex string `json:"init_field3_hex,omitempty"`
 }
 
 func Load(path string) (*Config, error) {

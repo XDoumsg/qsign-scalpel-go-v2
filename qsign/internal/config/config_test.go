@@ -35,6 +35,13 @@ func TestLoadKotlinConfig(t *testing.T) {
 	if protocol.AppID != 537253687 {
 		t.Fatalf("AppID = %d", protocol.AppID)
 	}
+	linuxProtocol, ok := cfg.Protocol("linux-qq-3.2.19-39038")
+	if !ok {
+		t.Fatal("missing Linux QQ 3.2.19-39038 profile")
+	}
+	if linuxProtocol.Backend != BackendLinuxQQ319 || linuxProtocol.InitField3Hex != "" {
+		t.Fatalf("Linux QQ profile = %+v", linuxProtocol)
+	}
 }
 
 func TestLoadPrestartConfig(t *testing.T) {

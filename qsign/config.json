@@ -49,7 +49,7 @@
   },
   "common_files": "library/common",
   "init_version": "9.3.70",
-  "allowed_versions": ["9.3.70", "9.3.15", "9.1.55", "9.1.35", "9.1.25", "9.1.16", "9.0.81", "8.9.68"],
+  "allowed_versions": ["9.3.70", "9.3.15", "9.1.55", "9.1.35", "9.1.25", "9.1.16", "9.0.81", "8.9.68", "linux-qq-3.2.19-39038"],
   "protocols": [
     {
       "version": "9.3.70",
@@ -129,6 +129,14 @@
       "code": "0",
       "appid": 537214131,
       "package_name": "com.tencent.mobileqq",
+      "enable": true
+    },
+    {
+      "version": "linux-qq-3.2.19-39038",
+      "backend": "linux_qq_3_2_19",
+      "init_field3_hex": "",
+      "qua": "",
+      "count": 0,
       "enable": true
     }
   ]

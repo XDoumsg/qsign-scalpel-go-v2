@@ -13,9 +13,9 @@ import (
 
 	"qsign/internal/api"
 	"qsign/internal/config"
-	"qsign/internal/env"
 	"qsign/internal/profile"
 	"qsign/internal/session"
+	"qsign/internal/signbackend"
 	"qsign/internal/stats"
 )
 
@@ -52,6 +52,10 @@ func New(opts Options) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
+	linuxSigners, err := signbackend.BuildLinuxQQSigners(cfg.Protocols)
+	if err != nil {
+		return nil, fmt.Errorf("configure Linux QQ signer: %w", err)
+	}
 	controls := profile.RuntimeControlsFromEnv(os.Getenv)
 	manager, err := session.NewManager(session.ManagerOptions{
 		RepoRoot:   repoRoot,
@@ -68,9 +72,7 @@ func New(opts Options) (*Service, error) {
 		return nil, fmt.Errorf("create manager: %w", err)
 	}
 
-	apiServer := api.New(func(ctx context.Context, envData env.Data, version string) (api.Session, error) {
-		return manager.Fetch(ctx, envData, version)
-	})
+	apiServer := api.New(signbackend.ConfiguredSessionFetcher(manager, linuxSigners))
 	apiServer.Sessions = manager
 	apiServer.Config = cfg
 	apiServer.APIKey = cfg.Key
